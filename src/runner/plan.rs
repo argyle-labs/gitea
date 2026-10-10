@@ -200,6 +200,8 @@ pub enum Step {
     Drain {
         runner_number: i64,
         scope: Scope,
+        /// Whether the record was enabled when planned. Execute re-reads it
+        /// and disables only a record still enabled then.
         disable: bool,
         timeout_secs: u64,
         poll_secs: u64,
@@ -329,23 +331,26 @@ impl Step {
                 let stop: Vec<String> = stop.iter().map(|s| s.to_change().target).collect();
                 PlannedChange::new(format!("gitea runner id {runner_number}"), "drain")
                     .with_detail(format!(
-                        "{}wait up to {timeout_secs}s (polling every {poll_secs}s) for Gitea to report it idle, then {}{}",
+                        "{}wait up to {timeout_secs}s (polling every {}s) for Gitea to report it idle, then {}{}",
                         if *disable {
                             format!(
-                                "PATCH {}/{runner_number} disabled=true so no new job is assigned, ",
+                                "PATCH {}/{runner_number} disabled=true so no new job is assigned \
+                                 (skipped if it is disabled by then), ",
                                 scope.runners_path()
                             )
                         } else {
-                            "already disabled in Gitea; ".to_string()
+                            "already disabled in Gitea, left so; ".to_string()
                         },
+                        poll_secs.max(&1),
                         if stop.is_empty() {
                             "leave the (not running) service as is".to_string()
                         } else {
                             format!("`{}`", stop.join("; "))
                         },
                         if *disable {
-                            "; the record is re-enabled on every exit path, except if this \
-                             process is killed mid-drain, which leaves it disabled in Gitea"
+                            "; the record is re-enabled on every exit path, including a \
+                             cancelled call, except if this process is killed mid-drain, which \
+                             leaves it disabled in Gitea"
                         } else {
                             ""
                         }
@@ -383,7 +388,8 @@ pub fn service_steps(layout: &Layout, op: ServiceOp, uid: u32, state: ServiceSta
                     vec![run(&["launchctl", "bootstrap", &domain, &unit], false)]
                 }
                 ServiceOp::Start => vec![run(&["launchctl", "kickstart", &target], false)],
-                // KeepAlive respawns a killed job; only bootout stops it.
+                // KeepAlive respawns a killed job; only bootout stops it. The
+                // plist stays in place, so the job loads again at next boot.
                 ServiceOp::Stop => vec![run(&["launchctl", "bootout", &target], false)],
             }
         }
@@ -1818,7 +1824,7 @@ mod tests {
 
     #[test]
     fn stop_never_disables_boot_start() {
-        for init in [Init::Systemd, Init::Openrc] {
+        for init in [Init::Systemd, Init::Openrc, Init::Launchd] {
             let a = actions(&service_steps(
                 &layout(init),
                 ServiceOp::Stop,
@@ -1827,7 +1833,31 @@ mod tests {
             ));
             assert_eq!(a.len(), 1, "{a:?}");
             assert!(!a[0].contains("disable") && !a[0].contains("rc-update"));
+            assert!(!a[0].starts_with("remove"), "{a:?}");
         }
+        let a = actions(&service_steps(
+            &layout(Init::Launchd),
+            ServiceOp::Stop,
+            501,
+            ServiceState::Running,
+        ));
+        assert!(a[0].starts_with("run launchctl bootout gui/501/"), "{a:?}");
+    }
+
+    #[test]
+    fn drain_plan_shows_the_effective_poll_interval() {
+        let steps = drain_steps(
+            &layout(Init::Systemd),
+            0,
+            ServiceState::Running,
+            7,
+            &Scope::Instance,
+            false,
+            20,
+            0,
+        );
+        let detail = steps[0].to_change().detail.unwrap();
+        assert!(detail.contains("polling every 1s"), "{detail}");
     }
 
     #[test]

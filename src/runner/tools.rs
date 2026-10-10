@@ -1028,8 +1028,10 @@ pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<Ru
 // gitea.runner.drain
 // ═══════════════════════════════════════════════════════════════════════════
 
-const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 3600;
-const DEFAULT_DRAIN_POLL_SECS: u64 = 10;
+/// Below orca's 35s plugin-call timeout, so a default drain answers before
+/// the caller gives up. Raise it from the CLI to wait out long jobs.
+const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 25;
+const DEFAULT_DRAIN_POLL_SECS: u64 = 5;
 
 fn default_drain_timeout() -> u64 {
     DEFAULT_DRAIN_TIMEOUT_SECS

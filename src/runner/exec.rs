@@ -342,21 +342,36 @@ impl Executor<'_> {
             Step::Drain {
                 runner_number,
                 scope,
-                disable,
+                disable: _,
                 timeout_secs,
                 poll_secs,
                 stop,
             } => {
                 let cfg = self.gitea()?;
-                if *disable {
+                // The plan's view of `disabled` may be stale; an operator who
+                // disabled the record since must find it still disabled after.
+                let disable = !api::get_runner(cfg, scope, *runner_number)
+                    .await?
+                    .ok_or_else(|| anyhow!("runner {runner_number} no longer exists in Gitea"))?
+                    .disabled;
+                let mut guard = None;
+                if disable {
                     api::set_runner_disabled(cfg, scope, *runner_number, true).await?;
+                    guard = Some(ReenableGuard {
+                        cfg: cfg.clone(),
+                        scope: scope.clone(),
+                        runner_number: *runner_number,
+                        armed: true,
+                    });
                 }
                 let result = self
                     .drain_and_stop(*runner_number, scope, *timeout_secs, *poll_secs, stop)
                     .await;
-                if !*disable {
-                    return result;
-                }
+                let Some(mut guard) = guard else {
+                    return result
+                        .map(|r| r.map(|r| format!("{r}; was already disabled, left so")));
+                };
+                guard.armed = false;
                 let restore = api::set_runner_disabled(cfg, scope, *runner_number, false).await;
                 match (result, restore) {
                     (Ok(report), Ok(())) => Ok(report.map(|r| format!("{r}; re-enabled in Gitea"))),
@@ -472,6 +487,31 @@ impl Executor<'_> {
     }
 }
 
+/// Re-enables a record the drain disabled when the drain future is dropped
+/// before finishing (the caller timed out or cancelled), by spawning the
+/// PATCH onto the runtime. Disarmed once the drain restores it itself.
+struct ReenableGuard {
+    cfg: Config,
+    scope: super::plan::Scope,
+    runner_number: i64,
+    armed: bool,
+}
+
+impl Drop for ReenableGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (cfg, scope, n) = (self.cfg.clone(), self.scope.clone(), self.runner_number);
+        rt.spawn(async move {
+            api::set_runner_disabled(&cfg, &scope, n, false).await.ok();
+        });
+    }
+}
+
 fn drain_report(
     seen: &std::collections::BTreeMap<i64, String>,
     elapsed_secs: u64,
@@ -579,26 +619,54 @@ mod tests {
         assert_eq!(argv[1], "register");
     }
 
-    /// Run one drain step against a fake Gitea whose runner GET answers
-    /// `runner_reply` (status, body); returns the error, if any, and how
-    /// many PATCHes were sent.
+    struct DrainRun {
+        err: Option<String>,
+        /// Values of `disabled` sent, in order.
+        patches: Vec<bool>,
+    }
+
+    /// Run one drain step against a fake Gitea. The first runner GET (the
+    /// execute-time re-read) answers enabled unless `starts_disabled`; later
+    /// GETs answer `runner_reply` (status, body). With `cancel_after_ms`, the
+    /// drain future is dropped after that long.
     fn drain_against(
         runner_reply: (u16, &'static str),
         stop: Vec<Step>,
-    ) -> (Option<String>, usize) {
+        starts_disabled: bool,
+        timeout_secs: u64,
+        cancel_after_ms: Option<u64>,
+    ) -> DrainRun {
         use crate::runner::plan::Scope;
-        let patches = std::sync::Arc::new(std::sync::Mutex::new(0usize));
-        let p = patches.clone();
+        let patches = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let gets = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let (p, g) = (patches.clone(), gets.clone());
+        let first = if starts_disabled {
+            r#"{"id":7,"name":"r","status":"active","busy":true,"disabled":true}"#
+        } else {
+            r#"{"id":7,"name":"r","status":"active","busy":true,"disabled":false}"#
+        };
         let mut err = None;
         plugin_toolkit::capsink::with_cap_sink(
             Box::new(move |_c: &str, json: &str| {
                 let (status, body): (u16, &[u8]) = if json.contains("PATCH") {
-                    *p.lock().unwrap() += 1;
+                    let req: plugin_toolkit::serde_json::Value =
+                        plugin_toolkit::serde_json::from_str(json).unwrap();
+                    let body: Vec<u8> =
+                        plugin_toolkit::serde_json::from_value(req["body"].clone()).unwrap();
+                    p.lock()
+                        .unwrap()
+                        .push(String::from_utf8(body).unwrap().contains("true"));
                     (200, b"{}")
                 } else if json.contains("/admin/actions/jobs") {
                     (200, b"{\"jobs\":[],\"total_count\":0}")
                 } else {
-                    (runner_reply.0, runner_reply.1.as_bytes())
+                    let mut n = g.lock().unwrap();
+                    *n += 1;
+                    if *n == 1 {
+                        (200, first.as_bytes())
+                    } else {
+                        (runner_reply.0, runner_reply.1.as_bytes())
+                    }
                 };
                 Ok(json!({"status": status, "headers": [], "body": body.to_vec()}).to_string())
             }),
@@ -618,30 +686,45 @@ mod tests {
                         host: &host,
                         gitea: Some(&cfg),
                     };
-                    let (_, e) = exec
-                        .run(&[Step::Drain {
-                            runner_number: 7,
-                            scope: Scope::Instance,
-                            disable: true,
-                            timeout_secs: 0,
-                            poll_secs: 1,
-                            stop,
-                        }])
-                        .await;
-                    err = e.map(|e| format!("{e:#}"));
+                    let steps = [Step::Drain {
+                        runner_number: 7,
+                        scope: Scope::Instance,
+                        disable: true,
+                        timeout_secs,
+                        poll_secs: 1,
+                        stop,
+                    }];
+                    match cancel_after_ms {
+                        None => {
+                            let (_, e) = exec.run(&steps).await;
+                            err = e.map(|e| format!("{e:#}"));
+                        }
+                        Some(ms) => {
+                            let cancelled = tokio::time::timeout(
+                                std::time::Duration::from_millis(ms),
+                                exec.run(&steps),
+                            )
+                            .await;
+                            assert!(cancelled.is_err(), "drain finished before the cancel");
+                            // Let the guard's spawned re-enable run.
+                            for _ in 0..10 {
+                                tokio::task::yield_now().await;
+                            }
+                        }
+                    }
                 });
             },
         );
-        let n = *patches.lock().unwrap();
-        (err, n)
+        let patches = patches.lock().unwrap().clone();
+        DrainRun { err, patches }
     }
 
     #[test]
     fn drain_reenables_when_gitea_errors_mid_poll() {
-        let (err, patches) = drain_against((500, "boom"), vec![]);
-        let err = err.expect("poll error must fail the step");
+        let r = drain_against((500, "boom"), vec![], false, 0, None);
+        let err = r.err.expect("poll error must fail the step");
         assert!(err.contains("re-enabled in Gitea"), "{err}");
-        assert_eq!(patches, 2, "disable then re-enable");
+        assert_eq!(r.patches, [true, false], "disable then re-enable");
     }
 
     #[test]
@@ -651,13 +734,28 @@ mod tests {
             argv: vec!["false".into()],
             tolerate_failure: false,
         }];
-        let (err, patches) = drain_against((200, idle), stop);
-        let err = err.expect("failed stop must fail the step");
+        let r = drain_against((200, idle), stop, false, 0, None);
+        let err = r.err.expect("failed stop must fail the step");
         assert!(err.contains("service may still be running"), "{err}");
-        assert_eq!(patches, 2);
-        let (ok, patches) = drain_against((200, idle), vec![]);
-        assert!(ok.is_none(), "{ok:?}");
-        assert_eq!(patches, 2);
+        assert_eq!(r.patches, [true, false]);
+        let r = drain_against((200, idle), vec![], false, 0, None);
+        assert!(r.err.is_none(), "{:?}", r.err);
+        assert_eq!(r.patches, [true, false]);
+    }
+
+    #[test]
+    fn drain_rereads_disabled_at_execute_and_leaves_it() {
+        let idle = r#"{"id":7,"name":"r","status":"idle","busy":false,"disabled":true}"#;
+        let r = drain_against((200, idle), vec![], true, 0, None);
+        assert!(r.err.is_none(), "{:?}", r.err);
+        assert!(r.patches.is_empty(), "{:?}", r.patches);
+    }
+
+    #[test]
+    fn cancelled_drain_still_reenables() {
+        let busy = r#"{"id":7,"name":"r","status":"active","busy":true}"#;
+        let r = drain_against((200, busy), vec![], false, 60, Some(200));
+        assert_eq!(r.patches, [true, false]);
     }
 
     #[test]
