@@ -10,7 +10,8 @@ use plugin_toolkit::prelude::*;
 
 use crate::backup::coverage::{Assessment, Coverage};
 
-/// Minimum gap between two switches.
+/// Minimum gap between two switches; a smaller requested cooldown is raised
+/// to this.
 pub const DEFAULT_COOLDOWN_SECS: i64 = 3600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -87,8 +88,9 @@ pub fn plan_switch(
     if to == pair.active {
         bail!("`{to}` is already active; nothing to switch");
     }
+    let cooldown_secs = cooldown_secs.max(DEFAULT_COOLDOWN_SECS);
     if let Some(last) = pair.last_switch_unix {
-        let since = now_unix - last;
+        let since = now_unix.saturating_sub(last);
         if since < cooldown_secs {
             bail!(
                 "last switch was {since}s ago; refusing to switch again within the \
@@ -118,10 +120,21 @@ pub fn plan_switch(
         step(
             "verify",
             from,
-            "check the final dump's sha256; abort and leave maintenance off on mismatch",
+            "check the final dump's sha256; on mismatch abort and turn maintenance off on \
+             this site",
+        ),
+        step(
+            "verify",
+            to,
+            "re-hash the transferred dump here against the manifest sha256; abort on mismatch",
         ),
         step("restore", to, "restore the verified final dump"),
         step("health", to, "web, API and git-over-SSH answer"),
+        step(
+            "rollback",
+            from,
+            "only if health fails: leave the route here, turn maintenance off and stop",
+        ),
         step("route", to, "point the service name at this site"),
         step(
             "hold",
@@ -174,8 +187,10 @@ mod tests {
                 ("maintenance.on", "willow"),
                 ("dump", "willow"),
                 ("verify", "willow"),
+                ("verify", "maple"),
                 ("restore", "maple"),
                 ("health", "maple"),
+                ("rollback", "willow"),
                 ("route", "maple"),
                 ("hold", "willow"),
             ]
@@ -253,5 +268,24 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn cooldown_cannot_be_lowered_and_time_math_saturates() {
+        let p = FailoverPair {
+            active: "maple".into(),
+            last_switch_unix: Some(NOW - 60),
+            ..pair()
+        };
+        let good = cov(Coverage::Good);
+        let err = plan_switch(&p, "willow", &good, NOW, 0)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("3600s cooldown"), "{err}");
+        let p = FailoverPair {
+            last_switch_unix: Some(i64::MIN),
+            ..p
+        };
+        assert!(plan_switch(&p, "willow", &good, i64::MAX, DEFAULT_COOLDOWN_SECS).is_ok());
     }
 }
