@@ -3,6 +3,8 @@
 
 use plugin_toolkit::prelude::*;
 
+pub mod verify;
+
 const BACKUP_MISSING: &str = "no endpoint → substrate (LXC vmid / docker container) binding; \
      orca's lxc-exec seam does not allow `gitea dump` and cannot copy an archive out of the guest; \
      no `gitea` BackupKindPlugin to write the dump to a backup target with a sha256 checksum \
