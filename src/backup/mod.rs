@@ -65,8 +65,9 @@ pub struct GiteaRestoreResult {
 }
 
 /// Restore a `gitea dump` archive into the endpoint's instance. The archive
-/// must first pass sha256 verification against its sidecar manifest; the
-/// restore itself always fails until the pieces in [`RESTORE_MISSING`] exist.
+/// must first pass sha256 verification against its sidecar manifest, and the
+/// implementation must re-hash the transferred bytes in the guest against the
+/// same sha256 before applying them. The restore itself always fails until the pieces in [`RESTORE_MISSING`] exist.
 /// `role = "admin"`.
 #[orca_tool(
     domain = "gitea",
@@ -82,6 +83,7 @@ pub async fn gitea_restore(args: GiteaRestoreArgs, _ctx: &ToolCtx) -> Result<Git
     tokio::task::spawn_blocking(move || verify::verify_with_sidecar(&archive))
         .await
         .context("gitea.restore: hashing task failed")?
+        .verification
         .require("restore")?;
     bail!(
         "gitea.restore {}: not implemented: {RESTORE_MISSING}",
@@ -144,14 +146,8 @@ mod tests {
     #[tokio::test]
     async fn restore_refuses_an_unverified_archive() {
         let dir = super::verify::testutil::scratch("restore-unverified");
-        let archive = dir.join("gitea-dump-3.zip");
-        std::fs::write(&archive, b"bytes").unwrap();
-        let m = super::verify::ArchiveManifest::for_file(&archive, 0, None).unwrap();
-        std::fs::write(
-            super::verify::manifest_path_for(&archive),
-            plugin_toolkit::serde_json::to_string(&m).unwrap(),
-        )
-        .unwrap();
+        let archive =
+            super::verify::testutil::write_verified_archive(&dir, "gitea-dump-3.zip", b"bytes", 0);
         std::fs::write(&archive, b"bytez").unwrap();
         for execute in [false, true] {
             let err = dispatch_err(
@@ -168,14 +164,8 @@ mod tests {
     #[tokio::test]
     async fn restore_of_a_verified_archive_still_fails_honestly() {
         let dir = super::verify::testutil::scratch("restore-verified");
-        let archive = dir.join("gitea-dump-4.zip");
-        std::fs::write(&archive, b"bytes").unwrap();
-        let m = super::verify::ArchiveManifest::for_file(&archive, 0, None).unwrap();
-        std::fs::write(
-            super::verify::manifest_path_for(&archive),
-            plugin_toolkit::serde_json::to_string(&m).unwrap(),
-        )
-        .unwrap();
+        let archive =
+            super::verify::testutil::write_verified_archive(&dir, "gitea-dump-4.zip", b"bytes", 0);
         let err = dispatch_err(
             "gitea.restore",
             json!({"endpoint": "home", "archive": archive.to_str().unwrap()}),
