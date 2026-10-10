@@ -14,9 +14,7 @@ const BACKUP_MISSING: &str = "no endpoint → substrate (LXC vmid / docker conta
 
 const RESTORE_MISSING: &str = "no endpoint → substrate (LXC vmid / docker container) binding; \
      orca's lxc push seam caps a file at 8 MiB, far too small for a dump archive; \
-     nothing runs the multi-step restore in the guest; \
-     no `gitea` BackupKindPlugin holding a sha256 checksum to verify the archive against \
-     (gitea#7, gitea#9)";
+     nothing runs the multi-step restore in the guest (gitea#9)";
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct GiteaBackupArgs {
@@ -66,8 +64,10 @@ pub struct GiteaRestoreResult {
     pub archive: String,
 }
 
-/// Restore a `gitea dump` archive into the endpoint's instance. Always fails
-/// until the pieces in [`RESTORE_MISSING`] exist. `role = "admin"`.
+/// Restore a `gitea dump` archive into the endpoint's instance. The archive
+/// must first pass sha256 verification against its sidecar manifest; the
+/// restore itself always fails until the pieces in [`RESTORE_MISSING`] exist.
+/// `role = "admin"`.
 #[orca_tool(
     domain = "gitea",
     verb = "restore",
@@ -78,6 +78,11 @@ pub struct GiteaRestoreResult {
     execute_gated = false
 )]
 pub async fn gitea_restore(args: GiteaRestoreArgs, _ctx: &ToolCtx) -> Result<GiteaRestoreResult> {
+    let archive = std::path::PathBuf::from(&args.archive);
+    tokio::task::spawn_blocking(move || verify::verify_with_sidecar(&archive))
+        .await
+        .context("gitea.restore: hashing task failed")?
+        .require("restore")?;
     bail!(
         "gitea.restore {}: not implemented: {RESTORE_MISSING}",
         args.endpoint
@@ -137,14 +142,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restore_fails_honestly() {
-        for args in [
-            json!({"endpoint": "home", "archive": "/backups/gitea-dump.zip"}),
-            json!({"endpoint": "home", "archive": "/backups/gitea-dump.zip", "execute": true}),
-        ] {
-            let err = dispatch_err("gitea.restore", args).await;
-            assert!(err.contains("gitea.restore home: not implemented"), "{err}");
+    async fn restore_refuses_an_unverified_archive() {
+        let dir = super::verify::testutil::scratch("restore-unverified");
+        let archive = dir.join("gitea-dump-3.zip");
+        std::fs::write(&archive, b"bytes").unwrap();
+        let m = super::verify::ArchiveManifest::for_file(&archive, 0, None).unwrap();
+        std::fs::write(
+            super::verify::manifest_path_for(&archive),
+            plugin_toolkit::serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(&archive, b"bytez").unwrap();
+        for execute in [false, true] {
+            let err = dispatch_err(
+                "gitea.restore",
+                json!({"endpoint": "home", "archive": archive.to_str().unwrap(), "execute": execute}),
+            )
+            .await;
+            assert!(err.contains("refusing to restore"), "{err}");
+            assert!(err.contains("sha256"), "{err}");
+            assert!(!err.contains("not implemented"), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn restore_of_a_verified_archive_still_fails_honestly() {
+        let dir = super::verify::testutil::scratch("restore-verified");
+        let archive = dir.join("gitea-dump-4.zip");
+        std::fs::write(&archive, b"bytes").unwrap();
+        let m = super::verify::ArchiveManifest::for_file(&archive, 0, None).unwrap();
+        std::fs::write(
+            super::verify::manifest_path_for(&archive),
+            plugin_toolkit::serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+        let err = dispatch_err(
+            "gitea.restore",
+            json!({"endpoint": "home", "archive": archive.to_str().unwrap()}),
+        )
+        .await;
+        assert!(err.contains("gitea.restore home: not implemented"), "{err}");
     }
 
     #[tokio::test]
