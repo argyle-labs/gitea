@@ -207,6 +207,21 @@ pub enum Step {
         poll_secs: u64,
         /// `Run` steps that stop the service once idle.
         stop: Vec<Step>,
+        /// Moving the runner to another host: on success the record stays
+        /// disabled for the destination to re-enable.
+        handoff: bool,
+    },
+    /// Drop the runner id from the state record, so this install no longer
+    /// claims (or would deregister) a runner that moved away.
+    ClearRunnerId {
+        path: PathBuf,
+    },
+    /// Re-enable the record, then wait until Gitea reports it online.
+    EnableOnline {
+        runner_number: i64,
+        scope: Scope,
+        timeout_secs: u64,
+        poll_secs: u64,
     },
 }
 
@@ -327,6 +342,7 @@ impl Step {
                 timeout_secs,
                 poll_secs,
                 stop,
+                handoff,
             } => {
                 let stop: Vec<String> = stop.iter().map(|s| s.to_change().target).collect();
                 PlannedChange::new(format!("gitea runner id {runner_number}"), "drain")
@@ -347,15 +363,38 @@ impl Step {
                         } else {
                             format!("`{}`", stop.join("; "))
                         },
-                        if *disable {
-                            "; the record is re-enabled on every exit path, including a \
-                             cancelled call, except if this process is killed mid-drain, which \
-                             leaves it disabled in Gitea"
-                        } else {
-                            ""
+                        match (*disable, *handoff) {
+                            (true, true) => {
+                                "; on success the record stays disabled for the destination to \
+                                 re-enable; on any failure, including a cancelled call, it is \
+                                 re-enabled"
+                            }
+                            (true, false) => {
+                                "; the record is re-enabled on every exit path, including a \
+                                 cancelled call, except if this process is killed mid-drain, \
+                                 which leaves it disabled in Gitea"
+                            }
+                            (false, _) => "",
                         }
                     ))
             }
+            Step::ClearRunnerId { path } => {
+                PlannedChange::new(path.display().to_string(), "clear-runner-id").with_detail(
+                    "forget the runner id, so this install never deregisters the moved runner",
+                )
+            }
+            Step::EnableOnline {
+                runner_number,
+                scope,
+                timeout_secs,
+                poll_secs,
+            } => PlannedChange::new(format!("gitea runner id {runner_number}"), "enable")
+                .with_detail(format!(
+                    "PATCH {}/{runner_number} disabled=false, then wait up to {timeout_secs}s \
+                     (polling every {}s) for Gitea to report it online",
+                    scope.runners_path(),
+                    poll_secs.max(&1)
+                )),
         }
     }
 }
@@ -642,7 +681,22 @@ pub struct InstallSpec<'a> {
     pub instance_url: String,
     pub scope: Scope,
     pub account: AccountPlan,
+    /// A `.runner` moved from another host, installed instead of registering.
+    pub adopt: Option<Adopt>,
 }
+
+/// A registration moved from another host.
+#[derive(Debug, Clone)]
+pub struct Adopt {
+    /// The `.runner` file's bytes.
+    pub contents: String,
+    pub runner_number: i64,
+}
+
+/// How long a moved runner may take to show online, kept under orca's 35s
+/// plugin-call timeout.
+pub const ADOPT_ONLINE_TIMEOUT_SECS: u64 = 20;
+const ADOPT_ONLINE_POLL_SECS: u64 = 2;
 
 pub fn install_steps(spec: &InstallSpec<'_>) -> Vec<Step> {
     let l = spec.layout;
@@ -690,14 +744,22 @@ pub fn install_steps(spec: &InstallSpec<'_>) -> Vec<Step> {
             mode: 0o644,
             what: "act_runner config.yaml".to_string(),
         },
-        Step::Register {
-            binary: l.binary.clone(),
-            config: l.config.clone(),
-            dir: l.data.clone(),
-            name: l.name.clone(),
-            labels: spec.labels.clone(),
-            instance_url: spec.instance_url.clone(),
-            scope: spec.scope.clone(),
+        match &spec.adopt {
+            Some(a) => Step::WriteFile {
+                path: l.runner_file.clone(),
+                contents: a.contents.clone(),
+                mode: 0o600,
+                what: format!("moved registration of gitea runner id {}", a.runner_number),
+            },
+            None => Step::Register {
+                binary: l.binary.clone(),
+                config: l.config.clone(),
+                dir: l.data.clone(),
+                name: l.name.clone(),
+                labels: spec.labels.clone(),
+                instance_url: spec.instance_url.clone(),
+                scope: spec.scope.clone(),
+            },
         },
         Step::Chmod {
             path: l.runner_file.clone(),
@@ -735,6 +797,16 @@ pub fn install_steps(spec: &InstallSpec<'_>) -> Vec<Step> {
         spec.uid,
         ServiceState::NotLoaded,
     ));
+    // The record stays disabled through the move; only a running install
+    // here takes it back.
+    if let Some(a) = &spec.adopt {
+        steps.push(Step::EnableOnline {
+            runner_number: a.runner_number,
+            scope: spec.scope.clone(),
+            timeout_secs: ADOPT_ONLINE_TIMEOUT_SECS,
+            poll_secs: ADOPT_ONLINE_POLL_SECS,
+        });
+    }
     steps
 }
 
@@ -851,6 +923,10 @@ pub fn upgrade_steps(
 /// Drain, then stop a running service. Restoring the enabled flag after the
 /// stop is safe: an offline runner is assigned nothing, and the record must
 /// not stay disabled for whichever host runs this identity next.
+///
+/// With `handoff` the service is unloaded rather than stopped, so a reboot
+/// cannot start a second copy beside the destination, the record stays
+/// disabled, and a managed install forgets the runner id.
 #[allow(clippy::too_many_arguments)]
 pub fn drain_steps(
     layout: &Layout,
@@ -861,20 +937,39 @@ pub fn drain_steps(
     already_disabled: bool,
     timeout_secs: u64,
     poll_secs: u64,
+    handoff: bool,
 ) -> Vec<Step> {
-    let stop = if state == ServiceState::Running {
+    let stop = if handoff {
+        service_steps(layout, ServiceOp::Unload, uid, state)
+    } else if state == ServiceState::Running {
         service_steps(layout, ServiceOp::Stop, uid, state)
     } else {
         Vec::new()
     };
-    vec![Step::Drain {
+    let mut steps = vec![Step::Drain {
         runner_number,
         scope: scope.clone(),
         disable: !already_disabled,
         timeout_secs,
         poll_secs,
         stop,
-    }]
+        handoff,
+    }];
+    if handoff {
+        // A launchd plist left in place loads again at next login.
+        if layout.init == Init::Launchd {
+            steps.push(Step::Remove {
+                path: layout.unit_path.clone(),
+                recursive: false,
+            });
+        }
+        if layout.managed {
+            steps.push(Step::ClearRunnerId {
+                path: layout.state_file(),
+            });
+        }
+    }
+    steps
 }
 
 /// Fresh renders a heal may write. `None` for an install this plugin did not
@@ -980,7 +1075,8 @@ pub fn touched_paths(steps: &[Step]) -> Vec<&Path> {
             | Step::Chmod { path, .. }
             | Step::Chown { path, .. }
             | Step::RecordState { path, .. }
-            | Step::ReconcileAccount { path, .. } => Some(path.as_path()),
+            | Step::ReconcileAccount { path, .. }
+            | Step::ClearRunnerId { path } => Some(path.as_path()),
             Step::InstallBinary { dest, .. } => Some(dest.as_path()),
             _ => None,
         })
@@ -1038,6 +1134,7 @@ mod tests {
                 },
                 steps: account_steps,
             },
+            adopt: None,
         }
     }
 
@@ -1778,6 +1875,7 @@ mod tests {
             false,
             600,
             10,
+            false,
         );
         assert_eq!(steps.len(), 1);
         let Step::Drain { disable, stop, .. } = &steps[0] else {
@@ -1796,6 +1894,7 @@ mod tests {
             false,
             600,
             10,
+            false,
         );
         assert!(matches!(&stopped[0], Step::Drain { stop, .. } if stop.is_empty()));
     }
@@ -1811,6 +1910,7 @@ mod tests {
             true,
             600,
             10,
+            false,
         );
         let Step::Drain { disable, stop, .. } = &steps[0] else {
             panic!("expected drain");
@@ -1845,6 +1945,76 @@ mod tests {
     }
 
     #[test]
+    fn handoff_unloads_forgets_the_id_and_keeps_the_record_disabled() {
+        for (init, removes_plist) in [(Init::Systemd, false), (Init::Launchd, true)] {
+            let l = layout(init);
+            let steps = drain_steps(
+                &l,
+                501,
+                ServiceState::Stopped,
+                7,
+                &Scope::Instance,
+                false,
+                20,
+                5,
+                true,
+            );
+            let Step::Drain { stop, handoff, .. } = &steps[0] else {
+                panic!("expected drain");
+            };
+            assert!(*handoff);
+            assert_eq!(
+                actions(stop),
+                actions(&service_steps(
+                    &l,
+                    ServiceOp::Unload,
+                    501,
+                    ServiceState::Stopped
+                )),
+                "unloaded even when not running"
+            );
+            let detail = steps[0].to_change().detail.unwrap();
+            assert!(detail.contains("stays disabled"), "{detail}");
+            let rest = actions(&steps[1..]);
+            assert_eq!(
+                rest.iter().any(|a| a.starts_with("remove-file")),
+                removes_plist,
+                "{rest:?}"
+            );
+            assert!(
+                rest.last().unwrap().starts_with("clear-runner-id"),
+                "{rest:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn adopting_a_moved_runner_installs_its_file_and_enables_last() {
+        let l = layout(Init::Launchd);
+        let steps = install_steps(&InstallSpec {
+            adopt: Some(Adopt {
+                contents: r#"{"id":7,"token":"secret"}"#.into(),
+                runner_number: 7,
+            }),
+            ..spec(&l, vec![])
+        });
+        let a = actions(&steps);
+        assert!(!a.iter().any(|x| x.starts_with("register")), "{a:?}");
+        assert!(
+            a.iter()
+                .any(|x| x == &format!("write {}", l.runner_file.display())),
+            "{a:?}"
+        );
+        assert_eq!(a.last().unwrap(), "enable gitea runner id 7");
+        assert!(
+            !steps
+                .iter()
+                .any(|s| format!("{:?}", s.to_change()).contains("secret")),
+            "the token never reaches the plan"
+        );
+    }
+
+    #[test]
     fn drain_plan_shows_the_effective_poll_interval() {
         let steps = drain_steps(
             &layout(Init::Systemd),
@@ -1855,6 +2025,7 @@ mod tests {
             false,
             20,
             0,
+            false,
         );
         let detail = steps[0].to_change().detail.unwrap();
         assert!(detail.contains("polling every 1s"), "{detail}");

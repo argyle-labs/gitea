@@ -346,6 +346,7 @@ impl Executor<'_> {
                 timeout_secs,
                 poll_secs,
                 stop,
+                handoff,
             } => {
                 let cfg = self.gitea()?;
                 // The plan's view of `disabled` may be stale; an operator who
@@ -371,6 +372,12 @@ impl Executor<'_> {
                     return result
                         .map(|r| r.map(|r| format!("{r}; was already disabled, left so")));
                 };
+                if *handoff && result.is_ok() {
+                    guard.armed = false;
+                    return result.map(|r| {
+                        r.map(|r| format!("{r}; left disabled in Gitea for the destination"))
+                    });
+                }
                 guard.armed = false;
                 let restore = api::set_runner_disabled(cfg, scope, *runner_number, false).await;
                 match (result, restore) {
@@ -382,6 +389,45 @@ impl Executor<'_> {
                     (Err(e), Err(r)) => Err(e.context(format!(
                         "runner {runner_number} is still DISABLED in Gitea; re-enable failed: {r:#}"
                     ))),
+                }
+            }
+            Step::ClearRunnerId { path } => {
+                let mut state = RunnerState::read(path)
+                    .ok_or_else(|| anyhow!("no readable state record at {}", path.display()))?;
+                let was = state.runner_id.take();
+                write_atomic(path, state.to_json().as_bytes(), 0o600)?;
+                Ok(was.map(|id| format!("forgot gitea runner id {id}")))
+            }
+            Step::EnableOnline {
+                runner_number,
+                scope,
+                timeout_secs,
+                poll_secs,
+            } => {
+                let cfg = self.gitea()?;
+                api::set_runner_disabled(cfg, scope, *runner_number, false).await?;
+                let deadline = plugin_toolkit::time::Deadline::after(
+                    std::time::Duration::from_secs(*timeout_secs),
+                );
+                loop {
+                    let runner = api::get_runner(cfg, scope, *runner_number)
+                        .await?
+                        .ok_or_else(|| {
+                            anyhow!("runner {runner_number} no longer exists in Gitea")
+                        })?;
+                    if runner.online {
+                        return Ok(Some(format!("enabled; online ({})", runner.status)));
+                    }
+                    if deadline.reached() {
+                        bail!(
+                            "runner {runner_number} re-enabled but still {} after {timeout_secs}s",
+                            runner.status
+                        );
+                    }
+                    plugin_toolkit::time::sleep(std::time::Duration::from_secs(
+                        (*poll_secs).max(1),
+                    ))
+                    .await;
                 }
             }
         }
@@ -635,6 +681,7 @@ mod tests {
         starts_disabled: bool,
         timeout_secs: u64,
         cancel_after_ms: Option<u64>,
+        handoff: bool,
     ) -> DrainRun {
         use crate::runner::plan::Scope;
         let patches = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -693,6 +740,7 @@ mod tests {
                         timeout_secs,
                         poll_secs: 1,
                         stop,
+                        handoff,
                     }];
                     match cancel_after_ms {
                         None => {
@@ -721,7 +769,7 @@ mod tests {
 
     #[test]
     fn drain_reenables_when_gitea_errors_mid_poll() {
-        let r = drain_against((500, "boom"), vec![], false, 0, None);
+        let r = drain_against((500, "boom"), vec![], false, 0, None, false);
         let err = r.err.expect("poll error must fail the step");
         assert!(err.contains("re-enabled in Gitea"), "{err}");
         assert_eq!(r.patches, [true, false], "disable then re-enable");
@@ -734,11 +782,11 @@ mod tests {
             argv: vec!["false".into()],
             tolerate_failure: false,
         }];
-        let r = drain_against((200, idle), stop, false, 0, None);
+        let r = drain_against((200, idle), stop, false, 0, None, false);
         let err = r.err.expect("failed stop must fail the step");
         assert!(err.contains("service may still be running"), "{err}");
         assert_eq!(r.patches, [true, false]);
-        let r = drain_against((200, idle), vec![], false, 0, None);
+        let r = drain_against((200, idle), vec![], false, 0, None, false);
         assert!(r.err.is_none(), "{:?}", r.err);
         assert_eq!(r.patches, [true, false]);
     }
@@ -746,15 +794,64 @@ mod tests {
     #[test]
     fn drain_rereads_disabled_at_execute_and_leaves_it() {
         let idle = r#"{"id":7,"name":"r","status":"idle","busy":false,"disabled":true}"#;
-        let r = drain_against((200, idle), vec![], true, 0, None);
+        let r = drain_against((200, idle), vec![], true, 0, None, false);
         assert!(r.err.is_none(), "{:?}", r.err);
         assert!(r.patches.is_empty(), "{:?}", r.patches);
     }
 
     #[test]
+    fn handoff_leaves_the_record_disabled_only_on_success() {
+        let idle = r#"{"id":7,"name":"r","status":"idle","busy":false}"#;
+        let r = drain_against((200, idle), vec![], false, 0, None, true);
+        assert!(r.err.is_none(), "{:?}", r.err);
+        assert_eq!(r.patches, [true]);
+        let r = drain_against((500, "boom"), vec![], false, 0, None, true);
+        assert!(r.err.is_some());
+        assert_eq!(r.patches, [true, false]);
+    }
+
+    #[test]
+    fn clearing_the_runner_id_keeps_the_rest_of_the_record() {
+        let dir = std::env::temp_dir().join(format!("gitea-clear-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let st = RunnerState {
+            scope: "instance".into(),
+            version: "1".into(),
+            runner_id: Some(7),
+            created_account: true,
+            added_docker_group: false,
+        };
+        std::fs::write(&path, st.to_json()).unwrap();
+        let host = LocalHost {
+            init: Init::Openrc,
+            home: std::env::temp_dir(),
+            uid: 0,
+        };
+        let exec = Executor {
+            host: &host,
+            gitea: None,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let (_, err) = rt.block_on(exec.run(&[Step::ClearRunnerId { path: path.clone() }]));
+        let after = RunnerState::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(
+            after,
+            RunnerState {
+                runner_id: None,
+                ..st
+            }
+        );
+    }
+
+    #[test]
     fn cancelled_drain_still_reenables() {
         let busy = r#"{"id":7,"name":"r","status":"active","busy":true}"#;
-        let r = drain_against((200, busy), vec![], false, 60, Some(200));
+        let r = drain_against((200, busy), vec![], false, 60, Some(200), false);
         assert_eq!(r.patches, [true, false]);
     }
 

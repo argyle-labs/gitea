@@ -497,6 +497,13 @@ pub struct RunnerInstallArgs {
     #[arg(long)]
     #[serde(default)]
     pub force_host_as_root: bool,
+    /// Path on this system to a `.runner` copied from a host it was drained
+    /// off with `handoff`. It is installed instead of registering anew; its
+    /// server address must be one of the endpoint's, and the record must be
+    /// offline. The last step re-enables the record and waits for it online.
+    #[arg(long)]
+    #[serde(default)]
+    pub runner_file: Option<String>,
     /// Apply. Omitted, returns the plan and changes nothing.
     #[arg(long)]
     #[serde(default)]
@@ -579,10 +586,22 @@ pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Res
         Some(m) => m.parse()?,
         None => default_mode(host.init),
     };
-    let labels = if args.labels.is_empty() {
-        render::default_labels(label_mode, target)
-    } else {
-        args.labels.clone()
+    let moved = match &args.runner_file {
+        Some(path) => {
+            let contents = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+            let reg: super::host::Registration = plugin_toolkit::serde_json::from_str(&contents)
+                .with_context(|| format!("{path} is not a runner registration"))?;
+            if reg.id <= 0 {
+                bail!("{path} carries no runner id");
+            }
+            Some((contents, reg))
+        }
+        None => None,
+    };
+    let labels = match &moved {
+        _ if !args.labels.is_empty() => args.labels.clone(),
+        Some((_, reg)) if !reg.labels.is_empty() => reg.labels.clone(),
+        _ => render::default_labels(label_mode, target),
     };
     render::validate_labels(&labels)?;
     let mode = mode_from_labels(&labels).unwrap_or(label_mode);
@@ -611,6 +630,33 @@ pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Res
         &endpoint_origins,
         &plaintext_allowlist(),
     )?;
+    let adopt = match moved {
+        Some((contents, reg)) => {
+            check_instance_url(&reg.address, &endpoint_origins, &plaintext_allowlist())
+                .context("the moved registration's server address")?;
+            let remote = api::get_runner(&cfg, &scope, reg.id)
+                .await?
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Gitea has no runner {} under scope '{}'",
+                        reg.id,
+                        scope.label()
+                    )
+                })?;
+            if remote.online {
+                bail!(
+                    "runner {} is still {} in Gitea; drain it with handoff on its old host first",
+                    reg.id,
+                    remote.status
+                );
+            }
+            Some(plan::Adopt {
+                contents,
+                runner_number: reg.id,
+            })
+        }
+        None => None,
+    };
 
     let capacity = render::effective_capacity(mode, args.capacity, cores());
     let path_env = args
@@ -637,13 +683,17 @@ pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Res
     };
     let account = plan::account_plan(host.init, l.user.as_deref(), &l.data, docker, facts);
     let mut summary = format!(
-        "install runner '{}' {} ({} executor, capacity {}, {}) from {} registering with {instance_url} as {}",
+        "install runner '{}' {} ({} executor, capacity {}, {}) from {} {} as {}",
         args.name,
         artifact.version,
         format!("{mode:?}").to_lowercase(),
         capacity.value,
         format!("{:?}", host.init).to_lowercase(),
         artifact.host,
+        match &adopt {
+            Some(a) => format!("taking over gitea runner id {}", a.runner_number),
+            None => format!("registering with {instance_url}"),
+        },
         scope.label()
     );
     if let Some(line) = l
@@ -664,6 +714,7 @@ pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Res
         instance_url,
         scope,
         account,
+        adopt,
     });
     let exec = Executor {
         host: &host,
@@ -1060,6 +1111,13 @@ pub struct RunnerDrainArgs {
     #[arg(long, default_value_t = DEFAULT_DRAIN_POLL_SECS)]
     #[serde(default = "default_drain_poll")]
     pub poll_secs: u64,
+    /// Moving the runner to another host: unload the service instead of
+    /// stopping it, keep the record disabled on success, and forget the
+    /// runner id here. Copy `.runner` to the new host and pass it to
+    /// `gitea.runner.install` as `runner_file`.
+    #[arg(long)]
+    #[serde(default)]
+    pub handoff: bool,
     /// Apply. Omitted, returns the plan and changes nothing.
     #[arg(long)]
     #[serde(default)]
@@ -1120,6 +1178,7 @@ pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<
         remote.disabled,
         args.timeout_secs,
         args.poll_secs,
+        args.handoff,
     );
     let summary = format!(
         "drain runner '{}' (gitea runner {runner_number}, {}, {}busy; service {})",
@@ -1142,7 +1201,13 @@ pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<
         steps,
         exec,
         Vec::new(),
-        vec!["the service stays enabled at boot; a reboot starts it again".to_string()],
+        vec![if args.handoff {
+            "the service is unloaded; copy its .runner to the new host and install it there \
+             with runner_file"
+                .to_string()
+        } else {
+            "the service stays enabled at boot; a reboot starts it again".to_string()
+        }],
     )
     .await
 }
