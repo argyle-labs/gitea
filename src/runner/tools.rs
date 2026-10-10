@@ -1291,6 +1291,72 @@ pub async fn gitea_runner_prune(args: RunnerPruneArgs, ctx: &ToolCtx) -> Result<
     .await
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// gitea.runner.prepull
+// ═══════════════════════════════════════════════════════════════════════════
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct RunnerPrepullArgs {
+    #[arg(long)]
+    pub name: String,
+    /// Apply. Omitted, returns the plan and changes nothing.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+}
+
+/// Pull each distinct image a runner's `docker://` labels name, ahead of the
+/// first job that needs it.
+#[orca_tool(
+    domain = "gitea",
+    verb = "runner.prepull",
+    role = "admin",
+    execute_gated = false
+)]
+pub async fn gitea_runner_prepull(args: RunnerPrepullArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
+    const TOOL: &str = "gitea.runner.prepull";
+    require_admin(TOOL, ctx)?;
+    let host = LocalHost::current()?;
+    let l = host.find(&args.name).ok_or_else(|| {
+        anyhow!(
+            "no runner named '{}' is installed on this system",
+            args.name
+        )
+    })?;
+    let labels = super::host::read_registration(&l.runner_file)
+        .map(|r| r.labels)
+        .ok_or_else(|| {
+            anyhow!(
+                "runner '{}' has no readable registration at {}",
+                args.name,
+                l.runner_file.display()
+            )
+        })?;
+    let steps = plan::prepull_steps(&labels)?;
+    let summary = format!(
+        "pre-pull {} image(s) for runner '{}'",
+        steps.len(),
+        args.name
+    );
+    let exec = Executor {
+        host: &host,
+        gitea: None,
+    };
+    plan_or_apply(
+        TOOL,
+        &args,
+        args.execute,
+        ctx.caller().as_ref(),
+        &args.name,
+        summary,
+        steps,
+        exec,
+        Vec::new(),
+        Vec::new(),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1504,6 +1570,10 @@ mod tests {
                 "gitea.runner.prune",
                 json!({"endpoint": "e", "ids": [3], "execute": true}),
             ),
+            (
+                "gitea.runner.prepull",
+                json!({"name": "r1", "execute": true}),
+            ),
         ] {
             for execute in [true, false] {
                 args["execute"] = execute.into();
@@ -1521,7 +1591,15 @@ mod tests {
     // check is what refuses them (`execute_needs_an_admin_caller`).
     #[test]
     fn mutating_verbs_require_admin() {
-        for verb in ["install", "uninstall", "upgrade", "heal", "drain", "prune"] {
+        for verb in [
+            "install",
+            "uninstall",
+            "upgrade",
+            "heal",
+            "drain",
+            "prune",
+            "prepull",
+        ] {
             let name = format!("gitea.runner.{verb}");
             assert_eq!(
                 plugin_toolkit::dispatch::required_role(&name),

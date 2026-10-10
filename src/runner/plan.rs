@@ -1029,6 +1029,30 @@ pub fn prune_steps(
     Ok(steps)
 }
 
+/// `docker pull` for each distinct image named by `docker://` labels, so the
+/// first job on each label does not wait on the pull.
+pub fn prepull_steps(labels: &[String]) -> Result<Vec<Step>> {
+    let mut images: Vec<&str> = Vec::new();
+    for l in labels {
+        let Some((_, image)) = l.split_once(":docker://") else {
+            continue;
+        };
+        if image.is_empty() || image.starts_with('-') {
+            bail!("label '{l}' names no usable image");
+        }
+        if !images.contains(&image) {
+            images.push(image);
+        }
+    }
+    if images.is_empty() {
+        bail!("no docker:// labels to pre-pull");
+    }
+    Ok(images
+        .into_iter()
+        .map(|i| run(&["docker", "pull", i], false))
+        .collect())
+}
+
 /// Fresh renders a heal may write. `None` for an install this plugin did not
 /// create: rewriting a hand-placed file from our template would move its paths.
 #[derive(Debug, Clone, Default)]
@@ -2116,6 +2140,27 @@ mod tests {
             assert!(err.contains("refusing to prune: 5"), "{err}");
         }
         assert!(prune_steps(&Scope::Instance, &[], &none).is_err());
+    }
+
+    #[test]
+    fn prepull_pulls_each_distinct_docker_image_once() {
+        let labels: Vec<String> = [
+            "ubuntu-latest:docker://gitea/runner-images:ubuntu-latest",
+            "ubuntu-24.04:docker://gitea/runner-images:ubuntu-latest",
+            "node:docker://node:20",
+            "macos:host",
+        ]
+        .map(String::from)
+        .into();
+        assert_eq!(
+            actions(&prepull_steps(&labels).unwrap()),
+            vec![
+                "run docker pull gitea/runner-images:ubuntu-latest",
+                "run docker pull node:20"
+            ]
+        );
+        assert!(prepull_steps(&["macos:host".into()]).is_err());
+        assert!(prepull_steps(&["x:docker://-q".into()]).is_err());
     }
 
     #[test]
