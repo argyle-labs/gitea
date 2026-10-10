@@ -3,6 +3,7 @@
 
 use plugin_toolkit::prelude::*;
 
+pub mod coverage;
 pub mod verify;
 
 const BACKUP_MISSING: &str = "no endpoint → substrate (LXC vmid / docker container) binding; \
