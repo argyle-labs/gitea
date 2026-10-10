@@ -82,6 +82,34 @@ pub async fn gitea_restore(args: GiteaRestoreArgs, _ctx: &ToolCtx) -> Result<Git
     )
 }
 
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct GiteaBackupVerifyArgs {
+    /// Path to a `gitea dump` archive on this system; its manifest is the
+    /// `.manifest.json` sidecar next to it.
+    #[arg(long)]
+    pub archive: String,
+}
+
+/// Check a `gitea dump` archive against its sidecar manifest's sha256. Reads
+/// only. `role = "read"`.
+#[orca_tool(
+    domain = "gitea",
+    verb = "backup.verify",
+    role = "read",
+    // `verify` is not in orca's read-shaped verb list, so it would be gated
+    // as a write; it only hashes files.
+    execute_gated = false
+)]
+pub async fn gitea_backup_verify(
+    args: GiteaBackupVerifyArgs,
+    _ctx: &ToolCtx,
+) -> Result<verify::Verification> {
+    let archive = std::path::PathBuf::from(&args.archive);
+    tokio::task::spawn_blocking(move || verify::verify_with_sidecar(&archive))
+        .await
+        .context("gitea.backup.verify: hashing task failed")
+}
+
 #[cfg(test)]
 mod tests {
     use plugin_toolkit::serde_json::json;
@@ -115,6 +143,35 @@ mod tests {
             let err = dispatch_err("gitea.restore", args).await;
             assert!(err.contains("gitea.restore home: not implemented"), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn verify_tool_reports_verdicts_without_failing() {
+        let dir = super::verify::testutil::scratch("verify-tool");
+        let archive = dir.join("gitea-dump-2.zip");
+        std::fs::write(&archive, b"bytes").unwrap();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let call = |a: &std::path::Path| json!({"archive": a.to_str().unwrap()});
+
+        let out = plugin_toolkit::dispatch::dispatch("gitea.backup.verify", call(&archive), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(out["verdict"], "badManifest", "{out}");
+
+        let m = super::verify::ArchiveManifest::for_file(&archive, 0, None).unwrap();
+        std::fs::write(
+            super::verify::manifest_path_for(&archive),
+            plugin_toolkit::serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+        let out = plugin_toolkit::dispatch::dispatch("gitea.backup.verify", call(&archive), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(out["verdict"], "verified", "{out}");
+        assert_eq!(
+            plugin_toolkit::dispatch::required_role("gitea.backup.verify"),
+            Some("read")
+        );
     }
 
     #[test]
