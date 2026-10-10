@@ -10,6 +10,7 @@
 pub mod backup;
 pub mod ci;
 pub mod deploy;
+pub mod failover;
 pub mod runner;
 pub mod tools;
 
