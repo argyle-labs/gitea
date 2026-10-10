@@ -1024,6 +1024,128 @@ pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<Ru
     .await
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// gitea.runner.drain
+// ═══════════════════════════════════════════════════════════════════════════
+
+const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 3600;
+const DEFAULT_DRAIN_POLL_SECS: u64 = 10;
+
+fn default_drain_timeout() -> u64 {
+    DEFAULT_DRAIN_TIMEOUT_SECS
+}
+fn default_drain_poll() -> u64 {
+    DEFAULT_DRAIN_POLL_SECS
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct RunnerDrainArgs {
+    /// Registered Gitea endpoint.
+    #[arg(long)]
+    pub endpoint: String,
+    #[arg(long)]
+    pub name: String,
+    /// Scope the runner is registered in. Read from a managed install's
+    /// record; needed only for a hand-placed install not registered at
+    /// instance scope.
+    #[arg(long)]
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// How long to wait for in-flight jobs before giving up. On timeout the
+    /// record is re-enabled and the service is left running.
+    #[arg(long, default_value_t = DEFAULT_DRAIN_TIMEOUT_SECS)]
+    #[serde(default = "default_drain_timeout")]
+    pub timeout_secs: u64,
+    #[arg(long, default_value_t = DEFAULT_DRAIN_POLL_SECS)]
+    #[serde(default = "default_drain_poll")]
+    pub poll_secs: u64,
+    /// Apply. Omitted, returns the plan and changes nothing.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+}
+
+/// The Gitea runner number of an install. A managed install's comes from the
+/// root-owned record; a hand-placed one has only its `.runner`.
+fn runner_number_of(l: &Layout, recorded: Option<&RunnerState>) -> Option<i64> {
+    if l.managed {
+        recorded.and_then(|r| r.runner_id)
+    } else {
+        super::host::read_registration(&l.runner_file).map(|r| r.id)
+    }
+}
+
+/// Stop a runner taking new jobs, wait for its in-flight jobs to finish,
+/// then stop its service. Boot-time start is left enabled.
+#[orca_tool(
+    domain = "gitea",
+    verb = "runner.drain",
+    role = "admin",
+    execute_gated = false
+)]
+pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
+    const TOOL: &str = "gitea.runner.drain";
+    guard(TOOL, args.execute, ctx)?;
+    let host = LocalHost::current()?;
+    let l = host.find(&args.name).ok_or_else(|| {
+        anyhow!(
+            "no runner named '{}' is installed on this system",
+            args.name
+        )
+    })?;
+    let recorded = RunnerState::read(&l.state_file());
+    let runner_number = runner_number_of(&l, recorded.as_ref())
+        .ok_or_else(|| anyhow!("runner '{}' has no known Gitea runner number", args.name))?;
+    let (scope, _) = plan::deregister_scope(
+        recorded.as_ref().map(|r| r.scope.as_str()),
+        args.scope.as_deref(),
+    )?;
+    let cfg = gitea_config(&args.endpoint).await?;
+    let remote = api::get_runner(&cfg, &scope, runner_number)
+        .await?
+        .ok_or_else(|| {
+            anyhow!(
+                "Gitea has no runner {runner_number} under scope '{}'",
+                scope.label()
+            )
+        })?;
+    let (state, _) = host.service_state(&l).await;
+    let steps = plan::drain_steps(
+        &l,
+        host.uid,
+        state,
+        runner_number,
+        &scope,
+        remote.disabled,
+        args.timeout_secs,
+        args.poll_secs,
+    );
+    let summary = format!(
+        "drain runner '{}' (gitea runner {runner_number}, {}, {}busy; service {})",
+        args.name,
+        remote.status,
+        if remote.busy { "" } else { "not " },
+        format!("{state:?}").to_lowercase()
+    );
+    let exec = Executor {
+        host: &host,
+        gitea: Some(&cfg),
+    };
+    plan_or_apply(
+        TOOL,
+        &args,
+        args.execute,
+        ctx.caller().as_ref(),
+        &args.name,
+        summary,
+        steps,
+        exec,
+        Vec::new(),
+        vec!["the service stays enabled at boot; a reboot starts it again".to_string()],
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1229,6 +1351,10 @@ mod tests {
                 "gitea.runner.install",
                 json!({"endpoint": "e", "name": "r1", "execute": true}),
             ),
+            (
+                "gitea.runner.drain",
+                json!({"endpoint": "e", "name": "r1", "execute": true}),
+            ),
         ] {
             let err = plugin_toolkit::dispatch::dispatch(tool, args, &ctx)
                 .await
@@ -1243,7 +1369,7 @@ mod tests {
     // check is what refuses them (`execute_needs_an_admin_caller`).
     #[test]
     fn mutating_verbs_require_admin() {
-        for verb in ["install", "uninstall", "upgrade", "heal"] {
+        for verb in ["install", "uninstall", "upgrade", "heal", "drain"] {
             let name = format!("gitea.runner.{verb}");
             assert_eq!(
                 plugin_toolkit::dispatch::required_role(&name),
@@ -1300,6 +1426,27 @@ mod tests {
             origin("HTTPS://Gitea.Test:443/x?y").as_deref(),
             Some("https://gitea.test:443")
         );
+    }
+
+    #[test]
+    fn runner_number_trusts_only_the_record_for_managed_installs() {
+        let home = std::env::temp_dir().join(format!("gitea-num-{}", std::process::id()));
+        let l = Layout::managed(Init::Launchd, "r1", &home);
+        std::fs::create_dir_all(&l.data).unwrap();
+        std::fs::write(&l.runner_file, r#"{"id":99,"name":"r1"}"#).unwrap();
+        let managed = runner_number_of(&l, Some(&state(false, false)));
+        let unrecorded = runner_number_of(&l, None);
+        let hand_placed = runner_number_of(
+            &Layout {
+                managed: false,
+                ..l.clone()
+            },
+            None,
+        );
+        std::fs::remove_dir_all(&home).ok();
+        assert_eq!(managed, Some(5));
+        assert_eq!(unrecorded, None);
+        assert_eq!(hand_placed, Some(99));
     }
 
     #[test]

@@ -339,6 +339,108 @@ impl Executor<'_> {
                     Err(e) => Err(anyhow!("remove {}: {e}", path.display())),
                 }
             }
+            Step::Drain {
+                runner_number,
+                scope,
+                disable,
+                timeout_secs,
+                poll_secs,
+                stop,
+            } => {
+                let cfg = self.gitea()?;
+                if *disable {
+                    api::set_runner_disabled(cfg, scope, *runner_number, true).await?;
+                }
+                let result = self
+                    .drain_and_stop(*runner_number, scope, *timeout_secs, *poll_secs, stop)
+                    .await;
+                if !*disable {
+                    return result;
+                }
+                let restore = api::set_runner_disabled(cfg, scope, *runner_number, false).await;
+                match (result, restore) {
+                    (Ok(report), Ok(())) => Ok(report.map(|r| format!("{r}; re-enabled in Gitea"))),
+                    (Ok(_), Err(e)) => Err(e.context(format!(
+                        "drained and stopped, but runner {runner_number} is still DISABLED in Gitea"
+                    ))),
+                    (Err(e), Ok(())) => Err(e.context("re-enabled in Gitea")),
+                    (Err(e), Err(r)) => Err(e.context(format!(
+                        "runner {runner_number} is still DISABLED in Gitea; re-enable failed: {r:#}"
+                    ))),
+                }
+            }
+        }
+    }
+
+    /// Wait for the record to go idle, then run the `Run` steps in `stop`.
+    async fn drain_and_stop(
+        &self,
+        runner_number: i64,
+        scope: &super::plan::Scope,
+        timeout_secs: u64,
+        poll_secs: u64,
+        stop: &[Step],
+    ) -> Result<Option<String>> {
+        let report = self
+            .wait_idle(runner_number, scope, timeout_secs, poll_secs)
+            .await?;
+        for s in stop {
+            let Step::Run { argv, .. } = s else {
+                bail!("drain can only stop the service with commands");
+            };
+            let out = self.host.run(argv, None).await?;
+            if !out.ok {
+                bail!(
+                    "idle, but `{}` failed (exit {:?}): {}; service may still be running",
+                    argv.join(" "),
+                    out.code,
+                    if out.stderr.is_empty() {
+                        &out.stdout
+                    } else {
+                        &out.stderr
+                    }
+                );
+            }
+        }
+        Ok(Some(report))
+    }
+
+    async fn wait_idle(
+        &self,
+        runner_number: i64,
+        scope: &super::plan::Scope,
+        timeout_secs: u64,
+        poll_secs: u64,
+    ) -> Result<String> {
+        let cfg = self.gitea()?;
+        let started = std::time::Instant::now();
+        let deadline =
+            plugin_toolkit::time::Deadline::after(std::time::Duration::from_secs(timeout_secs));
+        let mut seen = std::collections::BTreeMap::new();
+        let mut jobs_error = None;
+        loop {
+            // Job names are a report nicety; `busy` alone decides the drain.
+            match api::running_jobs(cfg, runner_number).await {
+                Ok(jobs) => seen.extend(jobs.into_iter().map(|j| (j.number, j.name))),
+                Err(e) => jobs_error = Some(format!("{e:#}")),
+            }
+            let runner = api::get_runner(cfg, scope, runner_number)
+                .await?
+                .ok_or_else(|| anyhow!("runner {runner_number} no longer exists in Gitea"))?;
+            if !runner.busy {
+                return Ok(drain_report(
+                    &seen,
+                    started.elapsed().as_secs(),
+                    jobs_error.as_deref(),
+                ));
+            }
+            if deadline.reached() {
+                bail!(
+                    "runner {runner_number} still busy after {timeout_secs}s; service left running. {}",
+                    drain_report(&seen, started.elapsed().as_secs(), jobs_error.as_deref())
+                );
+            }
+            plugin_toolkit::time::sleep(std::time::Duration::from_secs(poll_secs.max(1))).await;
         }
     }
 
@@ -368,6 +470,30 @@ impl Executor<'_> {
         }
         (outcomes, None)
     }
+}
+
+fn drain_report(
+    seen: &std::collections::BTreeMap<i64, String>,
+    elapsed_secs: u64,
+    jobs_error: Option<&str>,
+) -> String {
+    let jobs: Vec<String> = seen
+        .iter()
+        .map(|(id, name)| format!("#{id} {name}"))
+        .collect();
+    let mut out = if jobs.is_empty() {
+        format!("idle after {elapsed_secs}s; no in-flight jobs seen")
+    } else {
+        format!(
+            "idle after {elapsed_secs}s; drained {} job(s): {}",
+            jobs.len(),
+            jobs.join(", ")
+        )
+    };
+    if let Some(e) = jobs_error {
+        out.push_str(&format!(" (job names unavailable: {e})"));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -451,6 +577,100 @@ mod tests {
         assert!(argv.iter().all(|a| !a.contains(token)));
         assert!(!argv.iter().any(|a| a.starts_with("--token")));
         assert_eq!(argv[1], "register");
+    }
+
+    /// Run one drain step against a fake Gitea whose runner GET answers
+    /// `runner_reply` (status, body); returns the error, if any, and how
+    /// many PATCHes were sent.
+    fn drain_against(
+        runner_reply: (u16, &'static str),
+        stop: Vec<Step>,
+    ) -> (Option<String>, usize) {
+        use crate::runner::plan::Scope;
+        let patches = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let p = patches.clone();
+        let mut err = None;
+        plugin_toolkit::capsink::with_cap_sink(
+            Box::new(move |_c: &str, json: &str| {
+                let (status, body): (u16, &[u8]) = if json.contains("PATCH") {
+                    *p.lock().unwrap() += 1;
+                    (200, b"{}")
+                } else if json.contains("/admin/actions/jobs") {
+                    (200, b"{\"jobs\":[],\"total_count\":0}")
+                } else {
+                    (runner_reply.0, runner_reply.1.as_bytes())
+                };
+                Ok(json!({"status": status, "headers": [], "body": body.to_vec()}).to_string())
+            }),
+            || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    let host = LocalHost {
+                        init: Init::Openrc,
+                        home: std::env::temp_dir(),
+                        uid: 0,
+                    };
+                    let cfg = Config::new("https://gitea.test/api/v1", "k");
+                    let exec = Executor {
+                        host: &host,
+                        gitea: Some(&cfg),
+                    };
+                    let (_, e) = exec
+                        .run(&[Step::Drain {
+                            runner_number: 7,
+                            scope: Scope::Instance,
+                            disable: true,
+                            timeout_secs: 0,
+                            poll_secs: 1,
+                            stop,
+                        }])
+                        .await;
+                    err = e.map(|e| format!("{e:#}"));
+                });
+            },
+        );
+        let n = *patches.lock().unwrap();
+        (err, n)
+    }
+
+    #[test]
+    fn drain_reenables_when_gitea_errors_mid_poll() {
+        let (err, patches) = drain_against((500, "boom"), vec![]);
+        let err = err.expect("poll error must fail the step");
+        assert!(err.contains("re-enabled in Gitea"), "{err}");
+        assert_eq!(patches, 2, "disable then re-enable");
+    }
+
+    #[test]
+    fn drain_reenables_when_the_stop_fails() {
+        let idle = r#"{"id":7,"name":"r","status":"idle","busy":false}"#;
+        let stop = vec![Step::Run {
+            argv: vec!["false".into()],
+            tolerate_failure: false,
+        }];
+        let (err, patches) = drain_against((200, idle), stop);
+        let err = err.expect("failed stop must fail the step");
+        assert!(err.contains("service may still be running"), "{err}");
+        assert_eq!(patches, 2);
+        let (ok, patches) = drain_against((200, idle), vec![]);
+        assert!(ok.is_none(), "{ok:?}");
+        assert_eq!(patches, 2);
+    }
+
+    #[test]
+    fn drain_report_names_each_job_once() {
+        let mut seen = std::collections::BTreeMap::new();
+        seen.insert(4, "build".to_string());
+        seen.insert(9, "test".to_string());
+        assert_eq!(
+            drain_report(&seen, 30, None),
+            "idle after 30s; drained 2 job(s): #4 build, #9 test"
+        );
+        let none = drain_report(&Default::default(), 0, Some("HTTP 403"));
+        assert!(none.contains("no in-flight jobs") && none.contains("HTTP 403"));
     }
 
     #[test]

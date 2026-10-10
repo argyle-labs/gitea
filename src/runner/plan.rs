@@ -193,6 +193,19 @@ pub enum Step {
         path: PathBuf,
         recursive: bool,
     },
+    /// Disable the record (when `disable`) so it is assigned nothing new,
+    /// wait for Gitea to report it idle, then run `stop`. One step so that a
+    /// record this step disabled is re-enabled on every exit path, success,
+    /// timeout or error alike.
+    Drain {
+        runner_number: i64,
+        scope: Scope,
+        disable: bool,
+        timeout_secs: u64,
+        poll_secs: u64,
+        /// `Run` steps that stop the service once idle.
+        stop: Vec<Step>,
+    },
 }
 
 fn run(argv: &[&str], tolerate_failure: bool) -> Step {
@@ -305,6 +318,39 @@ impl Step {
                 path.display().to_string(),
                 if *recursive { "remove-dir" } else { "remove-file" },
             ),
+            Step::Drain {
+                runner_number,
+                scope,
+                disable,
+                timeout_secs,
+                poll_secs,
+                stop,
+            } => {
+                let stop: Vec<String> = stop.iter().map(|s| s.to_change().target).collect();
+                PlannedChange::new(format!("gitea runner id {runner_number}"), "drain")
+                    .with_detail(format!(
+                        "{}wait up to {timeout_secs}s (polling every {poll_secs}s) for Gitea to report it idle, then {}{}",
+                        if *disable {
+                            format!(
+                                "PATCH {}/{runner_number} disabled=true so no new job is assigned, ",
+                                scope.runners_path()
+                            )
+                        } else {
+                            "already disabled in Gitea; ".to_string()
+                        },
+                        if stop.is_empty() {
+                            "leave the (not running) service as is".to_string()
+                        } else {
+                            format!("`{}`", stop.join("; "))
+                        },
+                        if *disable {
+                            "; the record is re-enabled on every exit path, except if this \
+                             process is killed mid-drain, which leaves it disabled in Gitea"
+                        } else {
+                            ""
+                        }
+                    ))
+            }
         }
     }
 }
@@ -317,6 +363,8 @@ pub enum ServiceOp {
     Restart,
     /// Bring a down service up, clearing whatever state keeps it down.
     Start,
+    /// Stop the process now; boot-time enablement is left as it is.
+    Stop,
 }
 
 /// The manager commands for `op`, given the service's current `state`.
@@ -335,6 +383,8 @@ pub fn service_steps(layout: &Layout, op: ServiceOp, uid: u32, state: ServiceSta
                     vec![run(&["launchctl", "bootstrap", &domain, &unit], false)]
                 }
                 ServiceOp::Start => vec![run(&["launchctl", "kickstart", &target], false)],
+                // KeepAlive respawns a killed job; only bootout stops it.
+                ServiceOp::Stop => vec![run(&["launchctl", "bootout", &target], false)],
             }
         }
         Init::Systemd => match op {
@@ -348,6 +398,7 @@ pub fn service_steps(layout: &Layout, op: ServiceOp, uid: u32, state: ServiceSta
                 run(&["systemctl", "reset-failed", svc], true),
                 run(&["systemctl", "start", svc], false),
             ],
+            ServiceOp::Stop => vec![run(&["systemctl", "stop", svc], false)],
         },
         // `zap` only when crashed: a crashed service refuses `start`, but
         // zapping a RUNNING one marks it stopped while the process lives on,
@@ -367,6 +418,7 @@ pub fn service_steps(layout: &Layout, op: ServiceOp, uid: u32, state: ServiceSta
             ],
             (ServiceOp::Restart, _) => vec![run(&["rc-service", svc, "restart"], false)],
             (ServiceOp::Start, _) => vec![run(&["rc-service", svc, "start"], false)],
+            (ServiceOp::Stop, _) => vec![run(&["rc-service", svc, "stop"], false)],
         },
     }
 }
@@ -788,6 +840,35 @@ pub fn upgrade_steps(
     };
     steps.extend(service_steps(layout, op, uid, state));
     steps
+}
+
+/// Drain, then stop a running service. Restoring the enabled flag after the
+/// stop is safe: an offline runner is assigned nothing, and the record must
+/// not stay disabled for whichever host runs this identity next.
+#[allow(clippy::too_many_arguments)]
+pub fn drain_steps(
+    layout: &Layout,
+    uid: u32,
+    state: ServiceState,
+    runner_number: i64,
+    scope: &Scope,
+    already_disabled: bool,
+    timeout_secs: u64,
+    poll_secs: u64,
+) -> Vec<Step> {
+    let stop = if state == ServiceState::Running {
+        service_steps(layout, ServiceOp::Stop, uid, state)
+    } else {
+        Vec::new()
+    };
+    vec![Step::Drain {
+        runner_number,
+        scope: scope.clone(),
+        disable: !already_disabled,
+        timeout_secs,
+        poll_secs,
+        stop,
+    }]
 }
 
 /// Fresh renders a heal may write. `None` for an install this plugin did not
@@ -1677,6 +1758,76 @@ mod tests {
         let steps = upgrade_steps(&l, 0, ServiceState::Running, &artifact(), None, Some(4));
         assert!(matches!(steps[0], Step::CheckMajor { major: 4, .. }));
         assert!(actions(&steps)[1].starts_with("install-binary"));
+    }
+
+    #[test]
+    fn drain_is_one_step_that_owns_the_stop_and_the_reenable() {
+        let l = layout(Init::Openrc);
+        let steps = drain_steps(
+            &l,
+            0,
+            ServiceState::Running,
+            7,
+            &Scope::Instance,
+            false,
+            600,
+            10,
+        );
+        assert_eq!(steps.len(), 1);
+        let Step::Drain { disable, stop, .. } = &steps[0] else {
+            panic!("expected drain");
+        };
+        assert!(*disable);
+        assert_eq!(actions(stop), vec!["run rc-service gitea-runner-r1 stop"]);
+        let detail = steps[0].to_change().detail.unwrap();
+        assert!(detail.contains("re-enabled on every exit path"), "{detail}");
+        let stopped = drain_steps(
+            &l,
+            0,
+            ServiceState::Stopped,
+            7,
+            &Scope::Instance,
+            false,
+            600,
+            10,
+        );
+        assert!(matches!(&stopped[0], Step::Drain { stop, .. } if stop.is_empty()));
+    }
+
+    #[test]
+    fn drain_leaves_an_operator_disabled_record_disabled() {
+        let steps = drain_steps(
+            &layout(Init::Systemd),
+            0,
+            ServiceState::Running,
+            7,
+            &Scope::Instance,
+            true,
+            600,
+            10,
+        );
+        let Step::Drain { disable, stop, .. } = &steps[0] else {
+            panic!("expected drain");
+        };
+        assert!(!*disable);
+        assert_eq!(
+            actions(stop),
+            vec!["run systemctl stop gitea-runner-r1.service"]
+        );
+    }
+
+    #[test]
+    fn stop_never_disables_boot_start() {
+        for init in [Init::Systemd, Init::Openrc] {
+            let a = actions(&service_steps(
+                &layout(init),
+                ServiceOp::Stop,
+                0,
+                ServiceState::Running,
+            ));
+            assert_eq!(a.len(), 1, "{a:?}");
+            assert!(!a[0].contains("disable") && !a[0].contains("rc-update"));
+        }
     }
 
     #[test]
