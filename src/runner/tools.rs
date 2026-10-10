@@ -1212,6 +1212,85 @@ pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<
     .await
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// gitea.runner.prune
+// ═══════════════════════════════════════════════════════════════════════════
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct RunnerPruneArgs {
+    /// Registered Gitea endpoint.
+    #[arg(long)]
+    pub endpoint: String,
+    /// Gitea runner ids to delete. Repeatable.
+    #[arg(long = "id", required = true)]
+    pub ids: Vec<i64>,
+    /// `instance`, `org:<org>` or `repo:<owner>/<repo>`.
+    #[arg(long, default_value = "instance")]
+    #[serde(default = "default_scope")]
+    pub scope: String,
+    /// Apply. Omitted, returns the plan and changes nothing.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+}
+
+/// Runner ids any install on this host claims, from its record or `.runner`.
+fn local_runner_ids(host: &LocalHost) -> std::collections::BTreeSet<i64> {
+    host.discover()
+        .iter()
+        .flat_map(|l| {
+            [
+                RunnerState::read(&l.state_file()).and_then(|r| r.runner_id),
+                super::host::read_registration(&l.runner_file).map(|r| r.id),
+            ]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Delete stale runner records from Gitea by id. Refuses any that is online,
+/// busy, or belongs to an install on this host.
+#[orca_tool(
+    domain = "gitea",
+    verb = "runner.prune",
+    role = "admin",
+    execute_gated = false
+)]
+pub async fn gitea_runner_prune(args: RunnerPruneArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
+    const TOOL: &str = "gitea.runner.prune";
+    require_admin(TOOL, ctx)?;
+    let host = LocalHost::current()?;
+    let scope: Scope = args.scope.parse()?;
+    let cfg = gitea_config(&args.endpoint).await?;
+    let mut remote = Vec::new();
+    for id in &args.ids {
+        remote.push((*id, api::get_runner(&cfg, &scope, *id).await?));
+    }
+    let steps = plan::prune_steps(&scope, &remote, &local_runner_ids(&host))?;
+    let summary = format!(
+        "prune {} stale runner record(s) under {}",
+        steps.len(),
+        scope.label()
+    );
+    let exec = Executor {
+        host: &host,
+        gitea: Some(&cfg),
+    };
+    plan_or_apply(
+        TOOL,
+        &args,
+        args.execute,
+        ctx.caller().as_ref(),
+        "runners",
+        summary,
+        steps,
+        exec,
+        Vec::new(),
+        Vec::new(),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1421,6 +1500,10 @@ mod tests {
                 "gitea.runner.drain",
                 json!({"endpoint": "e", "name": "r1", "execute": true}),
             ),
+            (
+                "gitea.runner.prune",
+                json!({"endpoint": "e", "ids": [3], "execute": true}),
+            ),
         ] {
             for execute in [true, false] {
                 args["execute"] = execute.into();
@@ -1438,7 +1521,7 @@ mod tests {
     // check is what refuses them (`execute_needs_an_admin_caller`).
     #[test]
     fn mutating_verbs_require_admin() {
-        for verb in ["install", "uninstall", "upgrade", "heal", "drain"] {
+        for verb in ["install", "uninstall", "upgrade", "heal", "drain", "prune"] {
             let name = format!("gitea.runner.{verb}");
             assert_eq!(
                 plugin_toolkit::dispatch::required_role(&name),

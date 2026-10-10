@@ -10,7 +10,7 @@ use plugin_toolkit::contract::plan::PlannedChange;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::url;
 
-use super::health::{Finding, Remedy, ServiceState};
+use super::health::{Finding, GiteaRunnerView, Remedy, ServiceState};
 use super::host::{local_group_lists, local_user_exists};
 use super::layout::{Init, Layout};
 use super::release::Artifact;
@@ -216,6 +216,12 @@ pub enum Step {
     ClearRunnerId {
         path: PathBuf,
     },
+    /// Delete a stale runner record. Gitea is asked again right before the
+    /// delete, and an online or busy record is refused.
+    PruneRunner {
+        runner_id: i64,
+        scope: Scope,
+    },
     /// Re-enable the record, then wait until Gitea reports it online.
     EnableOnline {
         runner_number: i64,
@@ -381,6 +387,14 @@ impl Step {
             Step::ClearRunnerId { path } => {
                 PlannedChange::new(path.display().to_string(), "clear-runner-id").with_detail(
                     "forget the runner id, so this install never deregisters the moved runner",
+                )
+            }
+            Step::PruneRunner { runner_id, scope } => {
+                PlannedChange::new(format!("gitea runner id {runner_id}"), "prune").with_detail(
+                    format!(
+                        "re-check it is offline and idle, then DELETE {}/{runner_id}",
+                        scope.runners_path()
+                    ),
                 )
             }
             Step::EnableOnline {
@@ -970,6 +984,49 @@ pub fn drain_steps(
         }
     }
     steps
+}
+
+/// Delete steps for stale runner records `ids`, given what Gitea reports
+/// for each (`None`: no such record) and the runner ids of installs on this
+/// host. Refuses the whole prune if any id is online, busy or local; ids
+/// Gitea no longer has are skipped.
+pub fn prune_steps(
+    scope: &Scope,
+    ids: &[(i64, Option<GiteaRunnerView>)],
+    local: &std::collections::BTreeSet<i64>,
+) -> Result<Vec<Step>> {
+    if ids.is_empty() {
+        bail!("name at least one runner id to prune");
+    }
+    let mut refused = Vec::new();
+    let mut steps = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (id, remote) in ids {
+        if !seen.insert(*id) {
+            continue;
+        }
+        if local.contains(id) {
+            refused.push(format!("{id} belongs to an install on this host"));
+            continue;
+        }
+        match remote {
+            None => {}
+            Some(r) if r.online || r.busy => refused.push(format!(
+                "{id} ({}) is {}{}",
+                r.name,
+                r.status,
+                if r.busy { ", busy" } else { "" }
+            )),
+            Some(_) => steps.push(Step::PruneRunner {
+                runner_id: *id,
+                scope: scope.clone(),
+            }),
+        }
+    }
+    if !refused.is_empty() {
+        bail!("refusing to prune: {}", refused.join("; "));
+    }
+    Ok(steps)
 }
 
 /// Fresh renders a heal may write. `None` for an install this plugin did not
@@ -2012,6 +2069,53 @@ mod tests {
                 .any(|s| format!("{:?}", s.to_change()).contains("secret")),
             "the token never reaches the plan"
         );
+    }
+
+    fn remote(id: i64, status: &str, busy: bool) -> (i64, Option<GiteaRunnerView>) {
+        (
+            id,
+            Some(GiteaRunnerView {
+                id,
+                name: format!("r{id}"),
+                online: GiteaRunnerView::is_online_status(status),
+                status: status.into(),
+                busy,
+                disabled: false,
+                labels: vec![],
+            }),
+        )
+    }
+
+    #[test]
+    fn prune_deletes_only_offline_idle_foreign_records() {
+        let none = std::collections::BTreeSet::new();
+        let steps = prune_steps(
+            &Scope::Instance,
+            &[
+                remote(3, "offline", false),
+                (4, None),
+                remote(3, "offline", false),
+            ],
+            &none,
+        )
+        .unwrap();
+        assert_eq!(actions(&steps), vec!["prune gitea runner id 3"]);
+
+        for (bad, local) in [
+            (remote(5, "idle", false), none.clone()),
+            (remote(5, "offline", true), none.clone()),
+            (remote(5, "offline", false), [5].into()),
+        ] {
+            let err = prune_steps(
+                &Scope::Instance,
+                &[remote(3, "offline", false), bad],
+                &local,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("refusing to prune: 5"), "{err}");
+        }
+        assert!(prune_steps(&Scope::Instance, &[], &none).is_err());
     }
 
     #[test]

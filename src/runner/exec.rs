@@ -398,6 +398,21 @@ impl Executor<'_> {
                 write_atomic(path, state.to_json().as_bytes(), 0o600)?;
                 Ok(was.map(|id| format!("forgot gitea runner id {id}")))
             }
+            Step::PruneRunner { runner_id, scope } => {
+                let cfg = self.gitea()?;
+                let Some(r) = api::get_runner(cfg, scope, *runner_id).await? else {
+                    return Ok(Some("already absent in Gitea".to_string()));
+                };
+                if r.online || r.busy {
+                    bail!(
+                        "runner {runner_id} came back ({}{}); not deleted",
+                        r.status,
+                        if r.busy { ", busy" } else { "" }
+                    );
+                }
+                api::deregister(cfg, scope, *runner_id).await?;
+                Ok(None)
+            }
             Step::EnableOnline {
                 runner_number,
                 scope,
