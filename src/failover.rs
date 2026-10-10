@@ -9,6 +9,7 @@
 use plugin_toolkit::prelude::*;
 
 use crate::backup::coverage::{Assessment, Coverage};
+use crate::backup::verify::now_unix;
 
 /// Minimum gap between two switches; a smaller requested cooldown is raised
 /// to this.
@@ -160,7 +161,9 @@ pub struct GiteaFailoverSwitchArgs {
     /// The site to move service to.
     #[arg(long)]
     pub to: String,
-    /// When the pair last switched, unix seconds.
+    /// When the pair last switched, unix seconds. Taken on the caller's word:
+    /// nothing records switches yet, so the cooldown gate is only as good as
+    /// this value.
     #[arg(long)]
     pub last_switch_unix: Option<i64>,
     /// The active site's `gitea dump` archives on this system, each with its
@@ -168,10 +171,12 @@ pub struct GiteaFailoverSwitchArgs {
     #[arg(long = "archive")]
     #[serde(default)]
     pub archives: Vec<String>,
+    /// Raised to at least the default.
     #[arg(long, default_value_t = DEFAULT_COOLDOWN_SECS)]
     #[serde(default = "default_cooldown")]
     pub cooldown_secs: i64,
     /// Freshness window for the active site's newest verified archive.
+    /// Lowered to at most the default, so a caller can only tighten it.
     #[arg(long, default_value_t = crate::backup::coverage::DEFAULT_MAX_AGE_SECS)]
     #[serde(default = "default_max_age")]
     pub max_age_secs: i64,
@@ -188,16 +193,11 @@ fn default_max_age() -> i64 {
     crate::backup::coverage::DEFAULT_MAX_AGE_SECS
 }
 
-fn now_unix() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 /// Plan a planned switch of a Gitea failover pair. Without `execute` returns
 /// the ordered steps; a refused switch (cooldown, no GOOD backup, bad pair)
-/// errors in either mode. Execute always fails until the pieces in
-/// [`SWITCH_MISSING`] exist. `role = "admin"`.
+/// errors in either mode. Until switch state is recorded, the cooldown gate
+/// rests on the caller's `last_switch_unix`. Execute always fails until the
+/// pieces in [`SWITCH_MISSING`] exist. `role = "admin"`.
 #[orca_tool(
     domain = "gitea",
     verb = "failover.switch",
@@ -216,31 +216,25 @@ pub async fn gitea_failover_switch(
         last_switch_unix: args.last_switch_unix,
     };
     let paths = args.archives.clone();
-    let max_age = args.max_age_secs;
+    let max_age = args
+        .max_age_secs
+        .min(crate::backup::coverage::DEFAULT_MAX_AGE_SECS);
     let coverage = tokio::task::spawn_blocking(move || {
         let backups: Vec<_> = paths
             .iter()
-            .map(|p| {
-                let p = std::path::Path::new(p);
-                let v = crate::backup::verify::verify_with_sidecar(p);
-                let m = crate::backup::verify::ArchiveManifest::read(
-                    &crate::backup::verify::manifest_path_for(p),
-                )
-                .unwrap_or_else(|_| crate::backup::verify::ArchiveManifest {
-                    archive: p.display().to_string(),
-                    sha256: String::new(),
-                    size_bytes: 0,
-                    created_unix: 0,
-                    gitea_version: None,
-                });
-                (m, v)
-            })
+            .map(|p| crate::backup::verify::verify_with_sidecar(std::path::Path::new(p)))
             .collect();
         crate::backup::coverage::assess(&backups, now_unix(), max_age)
     })
     .await
-    .context("gitea.failover.switch: hashing task failed")?;
-    let steps = plan_switch(&pair, &args.to, &coverage, now_unix(), args.cooldown_secs)?;
+    .context("gitea.failover.switch: hashing task failed")??;
+    let steps = plan_switch(
+        &pair,
+        &args.to,
+        &coverage,
+        now_unix(),
+        args.cooldown_secs.max(DEFAULT_COOLDOWN_SECS),
+    )?;
     if args.execute {
         crate::runner::tools::authorize_execute(TOOL, ctx.caller().as_ref())?;
         bail!(
@@ -373,16 +367,15 @@ mod tests {
 
     fn write_verified_archive(name: &str) -> String {
         let dir = crate::backup::verify::testutil::scratch(name);
-        let archive = dir.join("gitea-dump-f.zip");
-        std::fs::write(&archive, b"bytes").unwrap();
-        let m =
-            crate::backup::verify::ArchiveManifest::for_file(&archive, now_unix(), None).unwrap();
-        std::fs::write(
-            crate::backup::verify::manifest_path_for(&archive),
-            plugin_toolkit::serde_json::to_string(&m).unwrap(),
+        crate::backup::verify::testutil::write_verified_archive(
+            &dir,
+            "gitea-dump-f.zip",
+            b"bytes",
+            now_unix(),
         )
-        .unwrap();
-        archive.to_str().unwrap().to_string()
+        .to_str()
+        .unwrap()
+        .to_string()
     }
 
     fn switch_args(archives: Vec<String>, execute: bool) -> plugin_toolkit::serde_json::Value {
@@ -404,7 +397,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(out["dryRun"], true, "{out}");
-        assert_eq!(out["changes"].as_array().unwrap().len(), 7, "{out}");
+        assert_eq!(out["changes"].as_array().unwrap().len(), 9, "{out}");
         assert!(
             out["howToExecute"]
                 .as_str()
@@ -487,5 +480,34 @@ mod tests {
             ..p
         };
         assert!(plan_switch(&p, "willow", &good, i64::MAX, DEFAULT_COOLDOWN_SECS).is_ok());
+    }
+
+    #[tokio::test]
+    async fn caller_cannot_loosen_cooldown_or_freshness() {
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let fresh = write_verified_archive("switch-clamp-fresh");
+        let mut args = switch_args(vec![fresh], false);
+        args["cooldown_secs"] = 0.into();
+        args["last_switch_unix"] = (now_unix() - 60).into();
+        let err = plugin_toolkit::dispatch::dispatch("gitea.failover.switch", args, &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cooldown"), "{err}");
+
+        let dir = crate::backup::verify::testutil::scratch("switch-clamp-stale");
+        let stale = crate::backup::verify::testutil::write_verified_archive(
+            &dir,
+            "gitea-dump-s.zip",
+            b"old",
+            now_unix() - 30 * 24 * 3600,
+        );
+        let mut args = switch_args(vec![stale.to_str().unwrap().into()], false);
+        args["max_age_secs"] = i64::MAX.into();
+        let err = plugin_toolkit::dispatch::dispatch("gitea.failover.switch", args, &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no GOOD backup"), "{err}");
     }
 }
