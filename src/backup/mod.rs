@@ -105,7 +105,7 @@ pub async fn gitea_backup_verify(
     _ctx: &ToolCtx,
 ) -> Result<verify::Verification> {
     let archive = std::path::PathBuf::from(&args.archive);
-    tokio::task::spawn_blocking(move || verify::verify_with_sidecar(&archive))
+    tokio::task::spawn_blocking(move || verify::verify_with_sidecar(&archive).verification)
         .await
         .context("gitea.backup.verify: hashing task failed")
 }
@@ -158,12 +158,7 @@ mod tests {
             .unwrap();
         assert_eq!(out["verdict"], "badManifest", "{out}");
 
-        let m = super::verify::ArchiveManifest::for_file(&archive, 0, None).unwrap();
-        std::fs::write(
-            super::verify::manifest_path_for(&archive),
-            plugin_toolkit::serde_json::to_string(&m).unwrap(),
-        )
-        .unwrap();
+        super::verify::testutil::write_verified_archive(&dir, "gitea-dump-2.zip", b"bytes", 0);
         let out = plugin_toolkit::dispatch::dispatch("gitea.backup.verify", call(&archive), &ctx)
             .await
             .unwrap();
