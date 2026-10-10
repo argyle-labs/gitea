@@ -7,9 +7,9 @@
 //! because the central gate can only return a generic plan while these verbs
 //! can say exactly which files, commands and API calls they would run.
 //! Opting out of the central gate also opts out of the role check orca runs
-//! inside it, so [`authorize_execute`] replaces it: execute is refused unless
-//! the call carries an admin caller identity. Without `execute: true` a verb
-//! returns its `ExecutionPlan` and touches nothing.
+//! inside it, so [`require_admin`] replaces it: a call is refused, dry run
+//! included, unless it carries an admin caller identity. Without
+//! `execute: true` a verb returns its `ExecutionPlan` and touches nothing.
 
 use plugin_toolkit::contract::CallerIdentity;
 use plugin_toolkit::contract::plan::ExecutionPlan;
@@ -66,27 +66,26 @@ fn default_scope() -> String {
     "instance".to_string()
 }
 
-/// Fail closed: applying changes needs an identified admin caller. A call
-/// with no caller identity is refused, never assumed trusted.
+/// Fail closed: an admin verb needs an identified admin caller. A call with
+/// no caller identity is refused, never assumed trusted.
 pub fn authorize_execute(tool: &str, caller: Option<&CallerIdentity>) -> Result<()> {
     match caller {
         Some(c) if c.role == "admin" => Ok(()),
         Some(c) => bail!(
-            "{tool}: execute requires role 'admin'; caller '{}' has '{}'",
+            "{tool} requires role 'admin'; caller '{}' has '{}'",
             c.username,
             c.role
         ),
         None => bail!(
-            "{tool}: execute refused: the call carries no caller identity, so admin cannot be verified"
+            "{tool} refused: the call carries no caller identity, so admin cannot be verified"
         ),
     }
 }
 
-fn guard(tool: &str, execute: bool, ctx: &ToolCtx) -> Result<()> {
-    if execute {
-        authorize_execute(tool, ctx.caller().as_ref())?;
-    }
-    Ok(())
+/// Run before building a plan: a verb that needs admin to execute needs it
+/// to dry-run too, since the plan itself reveals paths and API calls.
+pub fn require_admin(tool: &str, ctx: &ToolCtx) -> Result<()> {
+    authorize_execute(tool, ctx.caller().as_ref())
 }
 
 async fn gitea_config(endpoint: &str) -> Result<Config> {
@@ -557,7 +556,7 @@ fn account_still_applied_here(
 )]
 pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.install";
-    guard(TOOL, args.execute, ctx)?;
+    require_admin(TOOL, ctx)?;
     layout::validate_name(&args.name)?;
     let host = LocalHost::current()?;
     if let Some(existing) = host.find(&args.name) {
@@ -730,7 +729,7 @@ pub async fn gitea_runner_uninstall(
     ctx: &ToolCtx,
 ) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.uninstall";
-    guard(TOOL, args.execute, ctx)?;
+    require_admin(TOOL, ctx)?;
     let host = LocalHost::current()?;
     let l = host.find(&args.name).ok_or_else(|| {
         anyhow!(
@@ -852,7 +851,7 @@ pub fn upgrade_target(
 )]
 pub async fn gitea_runner_upgrade(args: RunnerUpgradeArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.upgrade";
-    guard(TOOL, args.execute, ctx)?;
+    require_admin(TOOL, ctx)?;
     let host = LocalHost::current()?;
     let l = host.find(&args.name).ok_or_else(|| {
         anyhow!(
@@ -942,7 +941,7 @@ pub struct RunnerHealArgs {
 )]
 pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.heal";
-    guard(TOOL, args.execute, ctx)?;
+    require_admin(TOOL, ctx)?;
     let host = LocalHost::current()?;
     let l = host.find(&args.name).ok_or_else(|| {
         anyhow!(
@@ -1087,7 +1086,7 @@ fn runner_number_of(l: &Layout, recorded: Option<&RunnerState>) -> Option<i64> {
 )]
 pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.drain";
-    guard(TOOL, args.execute, ctx)?;
+    require_admin(TOOL, ctx)?;
     let host = LocalHost::current()?;
     let l = host.find(&args.name).ok_or_else(|| {
         anyhow!(
@@ -1334,9 +1333,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatched_execute_without_a_caller_is_refused_before_anything_runs() {
+    async fn dispatched_calls_without_a_caller_are_refused_even_as_dry_runs() {
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
-        for (tool, args) in [
+        for (tool, mut args) in [
             (
                 "gitea.runner.upgrade",
                 json!({"name": "r1", "execute": true}),
@@ -1358,11 +1357,14 @@ mod tests {
                 json!({"endpoint": "e", "name": "r1", "execute": true}),
             ),
         ] {
-            let err = plugin_toolkit::dispatch::dispatch(tool, args, &ctx)
-                .await
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("no caller identity"), "{tool}: {err}");
+            for execute in [true, false] {
+                args["execute"] = execute.into();
+                let err = plugin_toolkit::dispatch::dispatch(tool, args.clone(), &ctx)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("no caller identity"), "{tool}: {err}");
+            }
         }
     }
 
