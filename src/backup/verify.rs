@@ -4,6 +4,17 @@
 //! archive counts as verified only when its bytes on disk hash to the
 //! manifest's sha256; restore, marking a backup GOOD, and pruning all require
 //! a verified archive.
+//!
+//! Trust model: the manifest is unsigned and lives next to the archive, so it
+//! catches corruption (bit rot, truncation, a half-written copy), not
+//! tampering — anyone who can rewrite the archive can rewrite its manifest.
+//! `created_unix` is the writer's claim, not an observed fact.
+//!
+//! A verdict is true only at the moment it was taken. Every executor that acts
+//! on an archive — restore, the prune deleter, anything that consumes a GOOD
+//! verdict — must re-verify it immediately before use. Restore must also
+//! re-hash the bytes after transfer, inside the guest, against the manifest's
+//! sha256 before applying them.
 
 use std::path::{Path, PathBuf};
 
@@ -189,23 +200,51 @@ pub fn verify_archive(archive: &Path, manifest: &ArchiveManifest) -> Verificatio
     }
 }
 
+/// An archive's verification together with the manifest it was checked
+/// against, so callers never re-read the sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// `None` when the sidecar could not be read.
+    pub manifest: Option<ArchiveManifest>,
+    pub verification: Verification,
+}
+
 /// Verify `archive` against its sidecar manifest.
-pub fn verify_with_sidecar(archive: &Path) -> Verification {
+pub fn verify_with_sidecar(archive: &Path) -> Checked {
     let manifest_path = manifest_path_for(archive);
     match ArchiveManifest::read(&manifest_path) {
-        Ok(m) => verify_archive(archive, &m),
-        Err(e) => Verification {
-            archive: archive.display().to_string(),
-            verdict: Verdict::BadManifest {
-                reason: format!("{e:#}"),
-            },
+        Ok(m) => Checked {
+            verification: verify_archive(archive, &m),
+            manifest: Some(m),
         },
+        Err(e) => {
+            let verdict = match std::fs::symlink_metadata(archive) {
+                Err(io) if io.kind() == std::io::ErrorKind::NotFound => Verdict::Missing,
+                _ => Verdict::BadManifest {
+                    reason: format!("{e:#}"),
+                },
+            };
+            Checked {
+                manifest: None,
+                verification: Verification {
+                    archive: archive.display().to_string(),
+                    verdict,
+                },
+            }
+        }
     }
+}
+
+/// Current unix time in seconds; 0 if the clock is before the epoch.
+pub fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]
 pub(crate) mod testutil {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// A fresh, empty per-test directory.
     pub fn scratch(name: &str) -> PathBuf {
@@ -215,6 +254,24 @@ pub(crate) mod testutil {
         }
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Write `dir/name` with `bytes` and a matching sidecar manifest.
+    pub fn write_verified_archive(
+        dir: &Path,
+        name: &str,
+        bytes: &[u8],
+        created_unix: i64,
+    ) -> PathBuf {
+        let archive = dir.join(name);
+        std::fs::write(&archive, bytes).unwrap();
+        let m = super::ArchiveManifest::for_file(&archive, created_unix, None).unwrap();
+        std::fs::write(
+            super::manifest_path_for(&archive),
+            plugin_toolkit::serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+        archive
     }
 }
 
@@ -311,10 +368,12 @@ mod tests {
     fn sidecar_round_trips_and_absent_sidecar_fails() {
         let dir = scratch("sidecar");
         let (p, m) = archive_with(&dir, b"payload");
+        let c = verify_with_sidecar(&p);
         assert!(matches!(
-            verify_with_sidecar(&p).verdict,
+            c.verification.verdict,
             Verdict::BadManifest { .. }
         ));
+        assert_eq!(c.manifest, None);
         let mp = manifest_path_for(&p);
         assert!(
             mp.to_str()
@@ -322,6 +381,24 @@ mod tests {
                 .ends_with("gitea-dump-1.zip.manifest.json")
         );
         std::fs::write(&mp, plugin_toolkit::serde_json::to_string(&m).unwrap()).unwrap();
-        assert!(verify_with_sidecar(&p).is_verified());
+        let c = verify_with_sidecar(&p);
+        assert!(c.verification.is_verified());
+        assert_eq!(c.manifest, Some(m));
+    }
+
+    #[test]
+    fn gone_archive_without_sidecar_is_missing() {
+        let dir = scratch("gone");
+        let c = verify_with_sidecar(&dir.join("gitea-dump-9.zip"));
+        assert_eq!(c.verification.verdict, Verdict::Missing);
+    }
+
+    #[test]
+    fn helper_writes_a_verifying_archive() {
+        let dir = scratch("helper");
+        let p = testutil::write_verified_archive(&dir, "gitea-dump-h.zip", b"h", 5);
+        let c = verify_with_sidecar(&p);
+        assert!(c.verification.is_verified());
+        assert_eq!(c.manifest.unwrap().created_unix, 5);
     }
 }
