@@ -144,6 +144,133 @@ pub fn plan_switch(
     ])
 }
 
+const SWITCH_MISSING: &str = "no seam to put a site's Gitea into maintenance, take a dump there or \
+     restore on the other site (the gitea.backup / gitea.restore gaps); no seam to repoint the \
+     service name at a site; nothing records the pair's active site and last switch time";
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct GiteaFailoverSwitchArgs {
+    #[arg(long)]
+    pub primary: String,
+    #[arg(long)]
+    pub standby: String,
+    /// The site serving now.
+    #[arg(long)]
+    pub active: String,
+    /// The site to move service to.
+    #[arg(long)]
+    pub to: String,
+    /// When the pair last switched, unix seconds.
+    #[arg(long)]
+    pub last_switch_unix: Option<i64>,
+    /// The active site's `gitea dump` archives on this system, each with its
+    /// `.manifest.json` sidecar. Repeatable.
+    #[arg(long = "archive")]
+    #[serde(default)]
+    pub archives: Vec<String>,
+    #[arg(long, default_value_t = DEFAULT_COOLDOWN_SECS)]
+    #[serde(default = "default_cooldown")]
+    pub cooldown_secs: i64,
+    /// Freshness window for the active site's newest verified archive.
+    #[arg(long, default_value_t = crate::backup::coverage::DEFAULT_MAX_AGE_SECS)]
+    #[serde(default = "default_max_age")]
+    pub max_age_secs: i64,
+    /// Apply. Omitted, returns the plan and changes nothing.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+}
+
+fn default_cooldown() -> i64 {
+    DEFAULT_COOLDOWN_SECS
+}
+fn default_max_age() -> i64 {
+    crate::backup::coverage::DEFAULT_MAX_AGE_SECS
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Plan a planned switch of a Gitea failover pair. Without `execute` returns
+/// the ordered steps; a refused switch (cooldown, no GOOD backup, bad pair)
+/// errors in either mode. Execute always fails until the pieces in
+/// [`SWITCH_MISSING`] exist. `role = "admin"`.
+#[orca_tool(
+    domain = "gitea",
+    verb = "failover.switch",
+    role = "admin",
+    execute_gated = false
+)]
+pub async fn gitea_failover_switch(
+    args: GiteaFailoverSwitchArgs,
+    ctx: &ToolCtx,
+) -> Result<plugin_toolkit::contract::plan::ExecutionPlan> {
+    const TOOL: &str = "gitea.failover.switch";
+    let pair = FailoverPair {
+        primary: args.primary.clone(),
+        standby: args.standby.clone(),
+        active: args.active.clone(),
+        last_switch_unix: args.last_switch_unix,
+    };
+    let paths = args.archives.clone();
+    let max_age = args.max_age_secs;
+    let coverage = tokio::task::spawn_blocking(move || {
+        let backups: Vec<_> = paths
+            .iter()
+            .map(|p| {
+                let p = std::path::Path::new(p);
+                let v = crate::backup::verify::verify_with_sidecar(p);
+                let m = crate::backup::verify::ArchiveManifest::read(
+                    &crate::backup::verify::manifest_path_for(p),
+                )
+                .unwrap_or_else(|_| crate::backup::verify::ArchiveManifest {
+                    archive: p.display().to_string(),
+                    sha256: String::new(),
+                    size_bytes: 0,
+                    created_unix: 0,
+                    gitea_version: None,
+                });
+                (m, v)
+            })
+            .collect();
+        crate::backup::coverage::assess(&backups, now_unix(), max_age)
+    })
+    .await
+    .context("gitea.failover.switch: hashing task failed")?;
+    let steps = plan_switch(&pair, &args.to, &coverage, now_unix(), args.cooldown_secs)?;
+    if args.execute {
+        crate::runner::tools::authorize_execute(TOOL, ctx.caller().as_ref())?;
+        bail!(
+            "{TOOL} {} -> {}: not implemented: {SWITCH_MISSING}",
+            args.active,
+            args.to
+        );
+    }
+    let changes = steps
+        .iter()
+        .map(|s| {
+            plugin_toolkit::contract::plan::PlannedChange::new(&s.site, &s.action)
+                .with_detail(&s.detail)
+        })
+        .collect();
+    let inputs = plugin_toolkit::serde_json::to_value(&args)?;
+    let mut plan = plugin_toolkit::contract::plan::ExecutionPlan::generic(TOOL, inputs.into())
+        .detailed(
+            format!(
+                "switch gitea from {} to {}, resting on verified backup {}",
+                args.active,
+                args.to,
+                coverage.newest_verified.as_deref().unwrap_or("-")
+            ),
+            changes,
+        );
+    plan.how_to_execute = format!("not available yet: {SWITCH_MISSING}");
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +369,79 @@ mod tests {
                 .to_string();
             assert!(err.contains("no GOOD backup"), "{err}");
         }
+    }
+
+    fn write_verified_archive(name: &str) -> String {
+        let dir = crate::backup::verify::testutil::scratch(name);
+        let archive = dir.join("gitea-dump-f.zip");
+        std::fs::write(&archive, b"bytes").unwrap();
+        let m =
+            crate::backup::verify::ArchiveManifest::for_file(&archive, now_unix(), None).unwrap();
+        std::fs::write(
+            crate::backup::verify::manifest_path_for(&archive),
+            plugin_toolkit::serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+        archive.to_str().unwrap().to_string()
+    }
+
+    fn switch_args(archives: Vec<String>, execute: bool) -> plugin_toolkit::serde_json::Value {
+        plugin_toolkit::serde_json::json!({
+            "primary": "willow", "standby": "maple", "active": "willow", "to": "maple",
+            "archives": archives, "execute": execute,
+        })
+    }
+
+    #[tokio::test]
+    async fn switch_dry_runs_by_default_and_execute_fails_honestly() {
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let archive = write_verified_archive("switch-ok");
+        let out = plugin_toolkit::dispatch::dispatch(
+            "gitea.failover.switch",
+            switch_args(vec![archive.clone()], false),
+            &ctx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["dryRun"], true, "{out}");
+        assert_eq!(out["changes"].as_array().unwrap().len(), 7, "{out}");
+        assert!(
+            out["howToExecute"]
+                .as_str()
+                .unwrap()
+                .contains("not available")
+        );
+
+        let err = plugin_toolkit::dispatch::dispatch(
+            "gitea.failover.switch",
+            switch_args(vec![archive], true),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("execute refused"),
+            "fails closed without a caller: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn switch_without_verified_backup_is_refused_even_as_a_dry_run() {
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let err = plugin_toolkit::dispatch::dispatch(
+            "gitea.failover.switch",
+            switch_args(vec![], false),
+            &ctx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("no GOOD backup"), "{err}");
+        assert_eq!(
+            plugin_toolkit::dispatch::required_role("gitea.failover.switch"),
+            Some("admin")
+        );
     }
 
     #[test]
