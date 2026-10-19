@@ -28,7 +28,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Build
-        uses: argyle-labs/.github/.github/actions/job-rust-build@main
+        uses: argyle-labs/.github/.github/actions/job-rust-build@v1
         with:
           build-jobs: '1'
           debuginfo: '0'
@@ -46,7 +46,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Test
-        uses: argyle-labs/.github/.github/actions/job-rust-test@main
+        uses: argyle-labs/.github/.github/actions/job-rust-test@v1
         with:
           build-jobs: '1'
           debuginfo: '0'
@@ -63,7 +63,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Lint
-        uses: argyle-labs/.github/.github/actions/job-rust-lint@main
+        uses: argyle-labs/.github/.github/actions/job-rust-lint@v1
         with:
           build-jobs: '1'
           debuginfo: '0'
@@ -80,7 +80,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     steps:
       - name: Doctests
-        uses: argyle-labs/.github/.github/actions/job-rust-doctest@main
+        uses: argyle-labs/.github/.github/actions/job-rust-doctest@v1
         with:
           build-jobs: '1'
           debuginfo: '0'
