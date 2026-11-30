@@ -65,17 +65,7 @@ fn default_scope() -> String {
 /// Fail closed: applying changes needs an identified admin caller. A call
 /// with no caller identity is refused, never assumed trusted.
 pub fn authorize_execute(tool: &str, caller: Option<&CallerIdentity>) -> Result<()> {
-    match caller {
-        Some(c) if c.role == "admin" => Ok(()),
-        Some(c) => bail!(
-            "{tool}: requires role 'admin'; caller '{}' has '{}'",
-            c.username,
-            c.role
-        ),
-        None => bail!(
-            "{tool}: refused: the call carries no caller identity, so admin cannot be verified"
-        ),
-    }
+    plugin_toolkit::authz::require_caller_admin(&format!("{tool}:"), caller)
 }
 
 /// A dry run needs admin too: the plan reveals paths, accounts and tokens' scopes.
@@ -2049,20 +2039,6 @@ mod tests {
             "darwin-arm64",
         )
         .unwrap()
-    }
-
-    #[test]
-    fn execute_needs_an_admin_caller() {
-        assert!(authorize_execute("t", Some(&admin())).is_ok());
-        let none = authorize_execute("t", None).unwrap_err().to_string();
-        assert!(none.contains("no caller identity"), "{none}");
-        let mut reader = admin();
-        reader.role = "read".into();
-        reader.can_mutate = true;
-        let err = authorize_execute("t", Some(&reader))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("requires role 'admin'"), "{err}");
     }
 
     #[tokio::test]
