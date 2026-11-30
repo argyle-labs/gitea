@@ -77,6 +77,120 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8], mode: u32) -> Result<()
     result
 }
 
+/// Create `path` under `root`, or refresh its mtime if it exists, opening
+/// `root` and every component below it with `O_NOFOLLOW` so a symlink planted
+/// in a job-writable directory cannot redirect the write. `true` = created.
+pub(crate) fn touch_flag_nofollow(root: &Path, path: &Path) -> Result<bool> {
+    use std::ffi::{CString, OsStr};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| anyhow!("{} is not under {}", path.display(), root.display()))?;
+    let parts = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(n) => Ok(n),
+            _ => Err(anyhow!("{} has a non-plain component", path.display())),
+        })
+        .collect::<Result<Vec<&OsStr>>>()?;
+    let (name, dirs) = parts
+        .split_last()
+        .ok_or_else(|| anyhow!("{} names no file under {}", path.display(), root.display()))?;
+    let c =
+        |s: &OsStr| CString::new(s.as_bytes()).map_err(|_| anyhow!("NUL in {}", path.display()));
+    let open_at =
+        |dirfd: libc::c_int, name: &CString, flags: libc::c_int| -> std::io::Result<OwnedFd> {
+            // SAFETY: `name` is NUL-terminated and outlives the call; a
+            // non-negative return is a fresh descriptor this function owns.
+            let fd = unsafe {
+                libc::openat(
+                    dirfd,
+                    name.as_ptr(),
+                    flags | libc::O_CLOEXEC,
+                    0o644 as libc::c_uint,
+                )
+            };
+            if fd < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+            }
+        };
+    let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let mut dir = open_at(libc::AT_FDCWD, &c(root.as_os_str())?, dir_flags)
+        .with_context(|| format!("open {} (symlinks refused)", root.display()))?;
+    for d in dirs {
+        dir = open_at(dir.as_raw_fd(), &c(d)?, dir_flags).with_context(|| {
+            format!(
+                "open {} under {} (symlinks refused)",
+                d.to_string_lossy(),
+                root.display()
+            )
+        })?;
+    }
+    let name = c(name)?;
+    let dirfd = dir.as_raw_fd();
+    let create = || {
+        open_at(
+            dirfd,
+            &name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+        )
+    };
+    match create() {
+        Ok(_) => return Ok(true),
+        Err(e) if e.raw_os_error() == Some(libc::EEXIST) => {}
+        Err(e) => return Err(e).with_context(|| format!("create {}", path.display())),
+    }
+    let denied = |e: &std::io::Error| matches!(e.raw_os_error(), Some(libc::EPERM | libc::EACCES));
+    let refreshed = match open_at(
+        dirfd,
+        &name,
+        libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+    ) {
+        Ok(fd) => {
+            let file = std::fs::File::from(fd);
+            let meta = file
+                .metadata()
+                .with_context(|| format!("stat {}", path.display()))?;
+            if !meta.is_file() {
+                bail!("{} is not a regular file", path.display());
+            }
+            // SAFETY: a null `times` sets both stamps to UTIME_NOW on an fd
+            // this function owns.
+            if unsafe { libc::futimens(file.as_raw_fd(), std::ptr::null()) } == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        Err(e) => Err(e),
+    };
+    match refreshed {
+        Ok(()) => Ok(false),
+        Err(e) if denied(&e) => {
+            // SAFETY: `st` is written by fstatat before it is read; `name` is
+            // NUL-terminated and outlives both calls.
+            let regular = unsafe {
+                let mut st: libc::stat = std::mem::zeroed();
+                libc::fstatat(dirfd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) == 0
+                    && (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+            };
+            if !regular {
+                bail!("{} is not a regular file", path.display());
+            }
+            if unsafe { libc::unlinkat(dirfd, name.as_ptr(), 0) } != 0 {
+                return Err(std::io::Error::last_os_error())
+                    .with_context(|| format!("replace {}", path.display()));
+            }
+            create().with_context(|| format!("recreate {}", path.display()))?;
+            Ok(false)
+        }
+        Err(e) => Err(e).with_context(|| format!("touch {} (symlinks refused)", path.display())),
+    }
+}
+
 fn create_dir_mode(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(path).with_context(|| format!("create {}", path.display()))?;
@@ -523,6 +637,9 @@ impl Executor<'_> {
                     Err(e) => Err(anyhow!("remove {}: {e}", path.display())),
                 }
             }
+            Step::TouchFlag { root, path, .. } => {
+                Ok((!touch_flag_nofollow(root, path)?).then(|| "refreshed".to_string()))
+            }
         }
     }
 
@@ -598,6 +715,62 @@ mod tests {
         let d = std::env::temp_dir().join(format!("gitea-exec-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn flag_is_created_then_refreshed_and_never_through_a_symlink() {
+        let d = scratch("flag");
+        let root = d.join("data");
+        std::fs::create_dir_all(root.join("work/abc/tmp")).unwrap();
+        let flag = root.join("work/abc/tmp/sccache-bypass");
+        assert!(touch_flag_nofollow(&root, &flag).unwrap());
+        assert!(std::fs::symlink_metadata(&flag).unwrap().is_file());
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&flag)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(!touch_flag_nofollow(&root, &flag).unwrap());
+        let refreshed = std::fs::metadata(&flag).unwrap().modified().unwrap();
+        assert!(refreshed > old + std::time::Duration::from_secs(3000));
+
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&flag, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::File::open(&flag).unwrap().set_modified(old).ok();
+        let stamp = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+        assert!(!touch_flag_nofollow(&root, &flag).unwrap());
+        assert!(std::fs::symlink_metadata(&flag).unwrap().is_file());
+        assert!(stamp(&flag) > old + std::time::Duration::from_secs(3000));
+
+        let outside = d.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("work/evil")).unwrap();
+        assert!(touch_flag_nofollow(&root, &root.join("work/evil/f")).is_err());
+        std::fs::create_dir_all(root.join("work/j2")).unwrap();
+        std::os::unix::fs::symlink(outside.join("target"), root.join("work/j2/f")).unwrap();
+        assert!(touch_flag_nofollow(&root, &root.join("work/j2/f")).is_err());
+        std::fs::write(outside.join("real"), "").unwrap();
+        std::os::unix::fs::symlink(outside.join("real"), root.join("work/j2/g")).unwrap();
+        assert!(touch_flag_nofollow(&root, &root.join("work/j2/g")).is_err());
+        std::fs::create_dir_all(root.join("work/j2/dir")).unwrap();
+        assert!(touch_flag_nofollow(&root, &root.join("work/j2/dir")).is_err());
+        assert_eq!(
+            std::fs::read_dir(&outside).unwrap().count(),
+            1,
+            "nothing written outside"
+        );
+
+        let linked_root = d.join("data-link");
+        std::os::unix::fs::symlink(&root, &linked_root).unwrap();
+        assert!(touch_flag_nofollow(&linked_root, &linked_root.join("work/abc/tmp/x")).is_err());
+        assert!(!root.join("work/abc/tmp/x").exists());
+
+        assert!(touch_flag_nofollow(&root, &d.join("elsewhere/f")).is_err());
+        assert!(touch_flag_nofollow(&root, &root.join("work/../x")).is_err());
+        assert!(touch_flag_nofollow(&root, &root).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::time::Timestamp;
 
-use super::health::{GiteaRunnerView, WaitingJob};
+use super::health::{ActiveJob, GiteaRunnerView, WaitingJob};
 use super::plan::Scope;
 use crate::Config;
 
@@ -108,6 +108,55 @@ pub async fn waiting_jobs(cfg: &Config) -> Result<Vec<WaitingJob>> {
                 .unwrap_or_default(),
         })
         .collect())
+}
+
+const RUNNING_PAGE: i64 = 50;
+const RUNNING_MAX_PAGES: i64 = 20;
+
+/// Jobs in progress on any runner, with how long each has run, and whether
+/// the list is complete (false once the page cap cut it short).
+pub async fn running_jobs(cfg: &Config) -> Result<(Vec<ActiveJob>, bool)> {
+    let client = verified_generated_client(cfg)?;
+    let mut jobs = Vec::new();
+    let mut complete = false;
+    for page in 1..=RUNNING_MAX_PAGES {
+        let resp = client
+            .list_admin_workflow_jobs(
+                Some(RUNNING_PAGE),
+                None,
+                Some(page),
+                None,
+                Some("in_progress"),
+            )
+            .await
+            .map_err(|e| match e.status() {
+                Some(s) => status_error("list running jobs", s.as_u16(), ""),
+                None => anyhow!("list running jobs: {e}"),
+            })?
+            .into_inner();
+        let got = resp.jobs.len() as i64;
+        jobs.extend(resp.jobs);
+        if got < RUNNING_PAGE || resp.total_count.is_some_and(|t| jobs.len() as i64 >= t) {
+            complete = true;
+            break;
+        }
+    }
+    let now = Timestamp::now().unix_seconds();
+    let jobs = jobs
+        .into_iter()
+        .map(|j| ActiveJob {
+            id: j.id.unwrap_or_default(),
+            runner_id: j.runner_id.unwrap_or_default(),
+            run_id: j.run_id.unwrap_or_default(),
+            run_attempt: j.run_attempt.unwrap_or(1),
+            name: j.name.unwrap_or_default(),
+            running_secs: j
+                .started_at
+                .map(|t| (now - t.unix_seconds()).max(0))
+                .unwrap_or_default(),
+        })
+        .collect();
+    Ok((jobs, complete))
 }
 
 fn api_url(cfg: &Config, path: &str) -> String {
@@ -307,6 +356,59 @@ mod tests {
         );
         let reqs = captured.lock().unwrap();
         assert!(reqs[0].contains("status=queued"), "{}", reqs[0]);
+    }
+
+    fn job_json(id: i64, started: &str) -> plugin_toolkit::serde_json::Value {
+        plugin_toolkit::serde_json::json!({"id": id, "runner_id": 3, "run_id": 41, "run_attempt": 2, "name": "build", "status": "in_progress", "started_at": started})
+    }
+
+    #[test]
+    fn running_jobs_paginate_and_map_run_ids_and_clamped_ages() {
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let cap = captured.clone();
+        plugin_toolkit::capsink::with_cap_sink(
+            Box::new(move |_c: &str, json: &str| {
+                let mut reqs = cap.lock().unwrap();
+                reqs.push(json.to_string());
+                let jobs: Vec<_> = if reqs.len() == 1 {
+                    (0..RUNNING_PAGE)
+                        .map(|i| job_json(i, "2020-01-01T00:00:00Z"))
+                        .collect()
+                } else {
+                    vec![job_json(999, "2999-01-01T00:00:00Z")]
+                };
+                let body = plugin_toolkit::serde_json::json!({"jobs": jobs, "total_count": RUNNING_PAGE + 1}).to_string();
+                Ok(plugin_toolkit::serde_json::json!({"status": 200, "headers": [], "body": body.into_bytes()}).to_string())
+            }),
+            || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    let cfg = Config::new("https://gitea.test/api/v1", "k");
+                    let (jobs, complete) = running_jobs(&cfg).await.unwrap();
+                    assert!(complete);
+                    assert_eq!(jobs.len() as i64, RUNNING_PAGE + 1);
+                    assert_eq!(
+                        (jobs[0].runner_id, jobs[0].run_id, jobs[0].run_attempt),
+                        (3, 41, 2)
+                    );
+                    assert_eq!(jobs[0].name, "build");
+                    assert!(
+                        jobs[0].running_secs > 365 * 24 * 3600,
+                        "{}",
+                        jobs[0].running_secs
+                    );
+                    assert_eq!(jobs.last().unwrap().running_secs, 0);
+                });
+            },
+        );
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].contains("status=in_progress"), "{}", reqs[0]);
+        assert!(reqs[0].contains("page=1"), "{}", reqs[0]);
+        assert!(reqs[1].contains("page=2"), "{}", reqs[1]);
     }
 
     #[test]

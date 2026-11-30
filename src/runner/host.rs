@@ -11,11 +11,12 @@ use std::time::Duration;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::process::Command;
 
-use super::health::{ServiceState, mode_from_labels};
+use super::health::{JobDir, ServiceState, mode_from_labels};
 use super::layout::{Init, Layout, Mode, managed_root, validate_name};
 use super::plan::RunnerState;
 use super::render::{
     config_capacity, config_container_options, config_force_pull, plist_process_type,
+    workdir_parent,
 };
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -284,6 +285,7 @@ impl LocalHost {
             process_type,
             loaded_spawn_type,
             last_fetch_error: read_tail(&layout.log).as_deref().and_then(last_fetch_error),
+            job_dirs: job_dirs(&workdir_parent(layout), unix_now()),
         }
     }
 }
@@ -318,6 +320,66 @@ pub struct LocalInstall {
     /// launchd only: the scheduling class the loaded job actually has.
     pub loaded_spawn_type: Option<String>,
     pub last_fetch_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub job_dirs: Vec<JobDir>,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
+/// `<run_id>[:<run_attempt>]`, both positive.
+pub fn parse_job_tag(s: &str) -> Option<(i64, Option<i64>)> {
+    let pos = |v: &str| v.parse::<i64>().ok().filter(|n| *n > 0);
+    match s.trim().split_once(':') {
+        Some((r, a)) => Some((pos(r)?, Some(pos(a)?))),
+        None => Some((pos(s.trim())?, None)),
+    }
+}
+
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// Every `<hash>` directory with a real `tmp` under `workdir_parent`.
+/// Symlinks are not followed.
+pub fn job_dirs(workdir_parent: &Path, now: i64) -> Vec<JobDir> {
+    if !real_dir(workdir_parent) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(workdir_parent) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<JobDir> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|d| real_dir(&d.join("tmp")))
+        .map(|dir| {
+            let tmp = dir.join("tmp");
+            let (run_id, run_attempt) =
+                read_regular_nofollow_max(&tmp.join("sccache-wrap.job"), MAX_JOB_TAG_BYTES)
+                    .ok()
+                    .and_then(|b| parse_job_tag(&String::from_utf8_lossy(&b)))
+                    .map_or((None, None), |(r, a)| (Some(r), a));
+            JobDir {
+                run_id,
+                run_attempt,
+                heartbeat_age_secs: std::fs::symlink_metadata(tmp.join("sccache-wrap.alive"))
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|t| (now - t.as_secs() as i64).max(0)),
+                dir,
+            }
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.dir.cmp(&b.dir));
+    dirs
 }
 
 /// The parts of act_runner's `.runner` file this plugin reads. The file also
@@ -340,6 +402,12 @@ pub const MAX_REGISTRATION_BYTES: u64 = 1 << 20;
 /// runner-writable directories, so a planted symlink or FIFO must not redirect
 /// or stall a root read.
 pub fn read_regular_nofollow(path: &Path) -> Result<Vec<u8>> {
+    read_regular_nofollow_max(path, MAX_REGISTRATION_BYTES)
+}
+
+pub const MAX_JOB_TAG_BYTES: u64 = 64;
+
+pub fn read_regular_nofollow_max(path: &Path, max: u64) -> Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new()
@@ -354,14 +422,11 @@ pub fn read_regular_nofollow(path: &Path) -> Result<Vec<u8>> {
         bail!("{} is not a regular file", path.display());
     }
     let mut bytes = Vec::new();
-    f.take(MAX_REGISTRATION_BYTES + 1)
+    f.take(max + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("read {}", path.display()))?;
-    if bytes.len() as u64 > MAX_REGISTRATION_BYTES {
-        bail!(
-            "{} is larger than {MAX_REGISTRATION_BYTES} bytes",
-            path.display()
-        );
+    if bytes.len() as u64 > max {
+        bail!("{} is larger than {max} bytes", path.display());
     }
     Ok(bytes)
 }
@@ -689,6 +754,66 @@ fn read_tail(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_tags_parse_run_and_optional_attempt() {
+        assert_eq!(parse_job_tag("41:2\n"), Some((41, Some(2))));
+        assert_eq!(parse_job_tag(" 41 "), Some((41, None)));
+        for bad in ["", "x", "41:", ":2", "41:0", "0", "-1", "41:2:3"] {
+            assert_eq!(parse_job_tag(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn job_dirs_read_run_ids_and_heartbeats_without_following_symlinks() {
+        let root = std::env::temp_dir().join(format!("gitea-jobdir-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        assert!(job_dirs(&root, 0).is_empty());
+        std::fs::create_dir_all(root.join("a/tmp")).unwrap();
+        std::fs::write(root.join("a/tmp/sccache-wrap.job"), "41:2\n").unwrap();
+        std::fs::write(root.join("a/tmp/sccache-wrap.alive"), "").unwrap();
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("a/tmp/sccache-wrap.alive"))
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        std::fs::create_dir_all(root.join("b/tmp")).unwrap();
+        std::fs::create_dir_all(root.join("notmp")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere/tmp")).unwrap();
+        std::fs::write(root.join("elsewhere/tmp/sccache-wrap.job"), "41").unwrap();
+        std::fs::create_dir_all(root.join("linked")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere/tmp"), root.join("linked/tmp")).unwrap();
+        std::os::unix::fs::symlink(root.join("a"), root.join("alias")).unwrap();
+        std::fs::create_dir_all(root.join("c/tmp")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("a/tmp/sccache-wrap.job"),
+            root.join("c/tmp/sccache-wrap.job"),
+        )
+        .unwrap();
+
+        let dirs = job_dirs(&root, unix_now());
+        let names: Vec<_> = dirs
+            .iter()
+            .map(|d| d.dir.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["a", "b", "c", "elsewhere"]);
+        assert_eq!((dirs[0].run_id, dirs[0].run_attempt), (Some(41), Some(2)));
+        assert!((3590..=3700).contains(&dirs[0].heartbeat_age_secs.unwrap()));
+        assert_eq!((dirs[1].run_id, dirs[1].heartbeat_age_secs), (None, None));
+        assert_eq!(dirs[2].run_id, None);
+
+        std::fs::write(root.join("b/tmp/sccache-wrap.job"), "7".repeat(65)).unwrap();
+        assert_eq!(job_dirs(&root, unix_now())[1].run_id, None);
+
+        let parent = root.with_extension("link");
+        std::fs::remove_file(&parent).ok();
+        std::os::unix::fs::symlink(&root, &parent).unwrap();
+        assert!(job_dirs(&parent, 0).is_empty());
+        std::fs::remove_file(&parent).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn proc_status_euid() {
