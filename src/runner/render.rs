@@ -1,7 +1,8 @@
 //! Pure renderers for everything a runner install writes to disk: act_runner's
 //! `config.yaml` and the supervising service unit for each service manager.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use super::layout::{Init, Layout, Mode};
 
@@ -99,6 +100,8 @@ pub fn label_names(labels: &[String]) -> Vec<String> {
         .collect()
 }
 
+pub const DEFAULT_FETCH_TIMEOUT_SECS: u32 = 30;
+
 /// Inputs for `config.yaml`.
 #[derive(Debug, Clone)]
 pub struct RunnerConfig<'a> {
@@ -108,6 +111,32 @@ pub struct RunnerConfig<'a> {
     pub labels: &'a [String],
     pub container_options: Option<&'a str>,
     pub force_pull: bool,
+    pub fetch_timeout_secs: u32,
+    /// act_runner `runner.envs`: set in every job's environment.
+    pub envs: &'a BTreeMap<String, String>,
+}
+
+/// Parent of every job's work tree; act_runner names each job's directory
+/// under it with a random hash.
+pub fn workdir_parent(layout: &Layout) -> PathBuf {
+    layout.data.join("work")
+}
+
+/// Job environment a runner gets by default. Host jobs share one sccache
+/// directory on the host and bypass a stalled sccache after 600s per compile;
+/// an empty `RUSTC_WRAPPER` builds uncached unless a workflow opts in.
+pub fn default_envs(mode: Mode, layout: &Layout) -> BTreeMap<String, String> {
+    match mode {
+        Mode::Docker => BTreeMap::new(),
+        Mode::Host => BTreeMap::from([
+            (
+                "SCCACHE_LOCAL_DIR".to_string(),
+                layout.data.join("sccache").to_string_lossy().into_owned(),
+            ),
+            ("SCCACHE_WRAP_TIMEOUT".to_string(), "600".to_string()),
+            ("RUSTC_WRAPPER".to_string(), String::new()),
+        ]),
+    }
 }
 
 const CONTAINER_RESOURCE_FLAGS: &[&str] = &[
@@ -171,7 +200,20 @@ pub fn validate_container_options(options: &str) -> anyhow::Result<String> {
 }
 
 fn yaml_str(s: &str) -> String {
-    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn yaml_path(p: &Path) -> String {
@@ -192,8 +234,14 @@ pub fn render_config(cfg: &RunnerConfig<'_>) -> String {
     // The service manager stops the runner on restart/upgrade; a long drain
     // would just be SIGKILLed by systemd/launchd anyway.
     out.push_str("  shutdown_timeout: 30s\n");
-    out.push_str("  fetch_timeout: 5s\n");
+    out.push_str(&format!("  fetch_timeout: {}s\n", cfg.fetch_timeout_secs));
     out.push_str("  fetch_interval: 2s\n");
+    if !cfg.envs.is_empty() {
+        out.push_str("  envs:\n");
+        for (k, v) in cfg.envs {
+            out.push_str(&format!("    {}: {}\n", yaml_str(k), yaml_str(v)));
+        }
+    }
     out.push_str("  labels:\n");
     for label in cfg.labels {
         out.push_str(&format!("    - {}\n", yaml_str(label)));
@@ -215,7 +263,7 @@ pub fn render_config(cfg: &RunnerConfig<'_>) -> String {
     out.push_str("host:\n");
     out.push_str(&format!(
         "  workdir_parent: {}\n",
-        yaml_path(&l.data.join("work"))
+        yaml_path(&workdir_parent(l))
     ));
     if cfg.mode == Mode::Host {
         out.push_str("# host executor: jobs share the work tree above, so capacity stays 1.\n");
@@ -496,6 +544,8 @@ mod tests {
             labels: &labels,
             container_options: None,
             force_pull: false,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT_SECS,
+            envs: &BTreeMap::new(),
         });
         assert!(yaml.contains("  capacity: 1\n"));
         assert!(yaml.contains("    - \"macos:host\"\n"));
@@ -511,6 +561,78 @@ mod tests {
     }
 
     #[test]
+    fn config_fetch_timeout_defaults_to_thirty_seconds() {
+        let l = layout(Init::Launchd);
+        let cfg = |secs| {
+            render_config(&RunnerConfig {
+                layout: &l,
+                mode: Mode::Host,
+                capacity: 1,
+                labels: &[],
+                container_options: None,
+                force_pull: false,
+                fetch_timeout_secs: secs,
+                envs: &BTreeMap::new(),
+            })
+        };
+        assert!(cfg(DEFAULT_FETCH_TIMEOUT_SECS).contains("  fetch_timeout: 30s\n"));
+        assert!(cfg(45).contains("  fetch_timeout: 45s\n"));
+    }
+
+    #[test]
+    fn host_runners_default_sccache_envs_and_docker_runners_none() {
+        let l = layout(Init::Launchd);
+        let envs = default_envs(Mode::Host, &l);
+        let yaml = render_config(&RunnerConfig {
+            layout: &l,
+            mode: Mode::Host,
+            capacity: 1,
+            labels: &[],
+            container_options: None,
+            force_pull: false,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT_SECS,
+            envs: &envs,
+        });
+        assert!(
+            yaml.contains(
+                "  envs:\n    \"RUSTC_WRAPPER\": \"\"\n    \"SCCACHE_LOCAL_DIR\": \"/Users/op/.local/share/orca/gitea-runner/r1/data/sccache\"\n    \"SCCACHE_WRAP_TIMEOUT\": \"600\"\n  labels:\n"
+            ),
+            "{yaml}"
+        );
+        assert_eq!(section_value(&yaml, "runner", "fetch_timeout"), Some("30s"));
+
+        assert!(default_envs(Mode::Docker, &l).is_empty());
+        let docker = render_config(&RunnerConfig {
+            layout: &l,
+            mode: Mode::Docker,
+            capacity: 1,
+            labels: &[],
+            container_options: None,
+            force_pull: false,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT_SECS,
+            envs: &default_envs(Mode::Docker, &l),
+        });
+        assert!(!docker.contains("envs:"), "{docker}");
+    }
+
+    #[test]
+    fn env_values_are_quoted() {
+        let l = layout(Init::Systemd);
+        let envs = BTreeMap::from([("A".to_string(), "x\": y #z".to_string())]);
+        let yaml = render_config(&RunnerConfig {
+            layout: &l,
+            mode: Mode::Docker,
+            capacity: 1,
+            labels: &[],
+            container_options: None,
+            force_pull: false,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT_SECS,
+            envs: &envs,
+        });
+        assert!(yaml.contains("    \"A\": \"x\\\": y #z\"\n"), "{yaml}");
+    }
+
+    #[test]
     fn config_never_mounts_the_docker_socket_into_jobs() {
         let l = layout(Init::Systemd);
         let yaml = render_config(&RunnerConfig {
@@ -520,6 +642,8 @@ mod tests {
             labels: &["ubuntu-latest:docker://node:20".to_string()],
             container_options: None,
             force_pull: false,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT_SECS,
+            envs: &BTreeMap::new(),
         });
         assert!(yaml.contains("  docker_host: \"-\"\n"), "{yaml}");
         assert!(!yaml.contains("docker_host: \"\""));
@@ -537,6 +661,8 @@ mod tests {
             labels: &labels,
             container_options: Some("--cpus=8 --memory=8g"),
             force_pull: true,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT_SECS,
+            envs: &BTreeMap::new(),
         });
         assert!(
             yaml.contains("  options: \"--cpus=8 --memory=8g\"\n"),
@@ -555,6 +681,8 @@ mod tests {
             labels: &labels,
             container_options: None,
             force_pull: false,
+            fetch_timeout_secs: DEFAULT_FETCH_TIMEOUT_SECS,
+            envs: &BTreeMap::new(),
         });
         assert_eq!(config_container_options(&bare), None);
         assert_eq!(config_force_pull(&bare), Some(false));
@@ -650,6 +778,7 @@ mod tests {
     #[test]
     fn yaml_strings_are_escaped() {
         assert_eq!(yaml_str(r#"a"b\c"#), r#""a\"b\\c""#);
+        assert_eq!(yaml_str("a\nb\tc\u{1}d\u{7f}"), r#""a\nb\tc\u0001d\u007f""#);
     }
 
     #[test]

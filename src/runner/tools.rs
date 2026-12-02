@@ -18,7 +18,7 @@ use plugin_toolkit::prelude::*;
 use super::api;
 use super::exec::{Executor, StepOutcome};
 use super::health::{
-    self, DEFAULT_STALL_AFTER_SECS, Finding, GiteaRunnerView, GiteaSide, HealthStatus,
+    self, ActiveJob, DEFAULT_STALL_AFTER_SECS, Finding, GiteaRunnerView, GiteaSide, HealthStatus,
     LaunchdPriority, Observation, WaitingJob, mode_from_labels,
 };
 use super::host::{
@@ -538,6 +538,8 @@ pub struct RunnerHealthOutput {
 struct GiteaSnapshot {
     runners: std::result::Result<Vec<GiteaRunnerView>, String>,
     waiting: Vec<WaitingJob>,
+    running: Vec<ActiveJob>,
+    running_known: bool,
     notes: Vec<String>,
 }
 
@@ -551,9 +553,26 @@ async fn gitea_snapshot(cfg: &Config) -> GiteaSnapshot {
             Vec::new()
         }
     };
+    let (running, running_known) = match api::running_jobs(cfg).await {
+        Ok((r, complete)) => {
+            if !complete {
+                notes.push(format!(
+                    "running-job list stopped at {} jobs; stalled-job checks may miss some",
+                    r.len()
+                ));
+            }
+            (r, true)
+        }
+        Err(e) => {
+            notes.push(format!("stalled-job check skipped: {e:#}"));
+            (Vec::new(), false)
+        }
+    };
     GiteaSnapshot {
         runners,
         waiting,
+        running,
+        running_known,
         notes,
     }
 }
@@ -584,12 +603,54 @@ fn observe(local: &LocalInstall, snap: &GiteaSnapshot) -> (Observation, Option<G
         gitea,
         waiting_jobs: snap.waiting.clone(),
         last_fetch_error: local.last_fetch_error.clone(),
+        running_jobs: snap
+            .running
+            .iter()
+            .filter(|j| local.registered_id == Some(j.runner_id))
+            .cloned()
+            .collect(),
+        job_dirs: local.job_dirs.clone(),
+        config_drift: false,
     };
     (obs, found)
 }
 
+/// Unknown counts as in progress: a wrong guess restarts the runner mid-job.
+fn job_in_progress(obs: &Observation, running_known: bool) -> bool {
+    !running_known
+        || !obs.running_jobs.is_empty()
+        || matches!(&obs.gitea, GiteaSide::Found(g) if g.busy)
+}
+
+fn managed_config(l: &Layout, local: &LocalInstall) -> Result<Option<String>> {
+    if !l.managed {
+        return Ok(None);
+    }
+    let mode = local.mode.unwrap_or_else(|| default_mode(l.init));
+    let recorded = RunnerState::read(&l.state_file());
+    let options = container_options(
+        recorded
+            .as_ref()
+            .and_then(|r| r.container_options.as_deref()),
+    )?;
+    Ok(Some(render::render_config(&render::RunnerConfig {
+        layout: l,
+        mode,
+        capacity: render::effective_capacity(mode, local.capacity, cores()).value,
+        labels: &local.labels,
+        container_options: options.as_deref(),
+        force_pull: recorded.as_ref().is_some_and(|r| r.force_pull),
+        fetch_timeout_secs: render::DEFAULT_FETCH_TIMEOUT_SECS,
+        envs: &render::default_envs(mode, l),
+    })))
+}
+
+fn config_drifted(on_disk: Option<&str>, rendered: Option<&str>) -> bool {
+    rendered.is_some_and(|r| on_disk != Some(r))
+}
+
 /// Classify each runner on this host: service state, Gitea liveness, task
-/// starvation, launchd priority, and host-executor capacity.
+/// starvation, stalled host jobs, launchd priority, and host-executor capacity.
 #[orca_tool(domain = "gitea", verb = "runner.health", role = "read")]
 pub async fn gitea_runner_health(
     args: RunnerHealthArgs,
@@ -600,12 +661,22 @@ pub async fn gitea_runner_health(
     let snap = gitea_snapshot(&cfg).await;
     let stall = args.stall_after_secs.unwrap_or(DEFAULT_STALL_AFTER_SECS);
     let mut runners = Vec::new();
+    let mut drift_notes = Vec::new();
     for l in host.discover() {
         if args.name.as_deref().is_some_and(|n| n != l.name) {
             continue;
         }
         let local = host.inspect(&l).await;
-        let (obs, gitea) = observe(&local, &snap);
+        let (mut obs, gitea) = observe(&local, &snap);
+        match managed_config(&l, &local) {
+            Ok(rendered) => {
+                obs.config_drift = config_drifted(
+                    std::fs::read_to_string(&l.config).ok().as_deref(),
+                    rendered.as_deref(),
+                )
+            }
+            Err(e) => drift_notes.push(format!("{}: config drift check skipped: {e:#}", l.name)),
+        }
         let (status, findings) = health::classify(&obs, stall);
         runners.push(RunnerHealth {
             name: l.name,
@@ -617,6 +688,7 @@ pub async fn gitea_runner_health(
         });
     }
     let mut notes = snap.notes;
+    notes.extend(drift_notes);
     if runners.is_empty() {
         notes.push(match &args.name {
             Some(n) => format!("no runner named '{n}' is installed on this host"),
@@ -842,6 +914,8 @@ pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Res
         labels: &labels,
         container_options: options.as_deref(),
         force_pull: args.force_pull,
+        fetch_timeout_secs: render::DEFAULT_FETCH_TIMEOUT_SECS,
+        envs: &render::default_envs(mode, &l),
     });
     let unit = render::render_service(&l, mode, &host.home, &path_env);
     let docker = mode == Mode::Docker;
@@ -1155,7 +1229,7 @@ pub struct RunnerHealArgs {
 
 /// Diagnose a runner and fix what can be fixed: restart a crashed or
 /// non-polling runner, re-apply launchd's interactive priority, pin a host
-/// executor to capacity 1. Every step names the finding that caused it.
+/// executor to capacity 1, bypass sccache for a stalled host job. Every step names the finding that caused it.
 #[orca_tool(
     domain = "gitea",
     verb = "runner.heal",
@@ -1176,11 +1250,14 @@ pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<Ru
     let cfg = gitea_config(&args.endpoint).await?;
     let snap = gitea_snapshot(&cfg).await;
     let local = host.inspect(&l).await;
-    let (obs, _) = observe(&local, &snap);
-    let (status, findings) = health::classify(
-        &obs,
-        args.stall_after_secs.unwrap_or(DEFAULT_STALL_AFTER_SECS),
+    let (mut obs, _) = observe(&local, &snap);
+    let config = managed_config(&l, &local)?;
+    obs.config_drift = config_drifted(
+        std::fs::read_to_string(&l.config).ok().as_deref(),
+        config.as_deref(),
     );
+    let stall = args.stall_after_secs.unwrap_or(DEFAULT_STALL_AFTER_SECS);
+    let (status, findings) = health::classify(&obs, stall);
 
     let rerender = if l.managed {
         let mode = local.mode.unwrap_or_else(|| default_mode(l.init));
@@ -1188,23 +1265,10 @@ pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<Ru
             .path_env
             .clone()
             .unwrap_or_else(|| render::default_launchd_path(&host.home));
-        let labels = local.labels.clone();
-        let recorded = RunnerState::read(&l.state_file());
-        let options = container_options(
-            recorded
-                .as_ref()
-                .and_then(|r| r.container_options.as_deref()),
-        )?;
         Rerender {
             unit: Some(render::render_service(&l, mode, &host.home, &path_env)),
-            config: Some(render::render_config(&render::RunnerConfig {
-                layout: &l,
-                mode,
-                capacity: render::effective_capacity(mode, local.capacity, cores()).value,
-                labels: &labels,
-                container_options: options.as_deref(),
-                force_pull: recorded.as_ref().is_some_and(|r| r.force_pull),
-            })),
+            config,
+            job_running: job_in_progress(&obs, snap.running_known),
         }
     } else {
         Rerender::default()
@@ -1226,6 +1290,7 @@ pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<Ru
         )
     };
     let mut notes = snap.notes;
+    notes.extend(plan::config_rewrite_deferral(&findings, &rerender));
     if !l.managed
         && findings
             .iter()
@@ -1632,6 +1697,8 @@ async fn adopt_in_place(tool: &str, args: &RunnerAdoptArgs, ctx: &ToolCtx) -> Re
         labels: &labels,
         container_options: options.as_deref(),
         force_pull,
+        fetch_timeout_secs: render::DEFAULT_FETCH_TIMEOUT_SECS,
+        envs: &render::default_envs(mode, &l),
     });
     let unit = render::render_service(&l, mode, &host.home, &path_env);
     let (prior_account, prior_uid) = match l.user.as_deref() {
@@ -1951,6 +2018,7 @@ mod tests {
             process_type: None,
             loaded_spawn_type: None,
             last_fetch_error: None,
+            job_dirs: vec![],
         }
     }
 
@@ -2007,6 +2075,8 @@ mod tests {
         let snap = GiteaSnapshot {
             runners: Ok(vec![remote(1, "other")]),
             waiting: vec![],
+            running: vec![],
+            running_known: true,
             notes: vec![],
         };
         let (obs, found) = observe(&local("mint", Some(3)), &snap);
@@ -2015,12 +2085,123 @@ mod tests {
         let snap = GiteaSnapshot {
             runners: Err("403".into()),
             waiting: vec![],
+            running: vec![],
+            running_known: true,
             notes: vec![],
         };
         assert!(matches!(
             observe(&local("mint", Some(3)), &snap).0.gitea,
             GiteaSide::Unavailable(_)
         ));
+    }
+
+    #[test]
+    fn observe_attaches_only_this_runners_running_jobs_and_job_dirs() {
+        let job = |id, runner_id| ActiveJob {
+            id,
+            runner_id,
+            run_id: 41,
+            run_attempt: 1,
+            name: "build".into(),
+            running_secs: 1_200,
+        };
+        let snap = GiteaSnapshot {
+            runners: Ok(vec![remote(3, "mint")]),
+            waiting: vec![],
+            running: vec![job(1, 7), job(2, 3), job(4, 3)],
+            running_known: true,
+            notes: vec![],
+        };
+        let mut l = local("mint", Some(3));
+        l.job_dirs = vec![health::JobDir {
+            dir: "/w/abc".into(),
+            run_id: Some(41),
+            run_attempt: Some(1),
+            heartbeat_age_secs: Some(5),
+        }];
+        let obs = observe(&l, &snap).0;
+        assert_eq!(
+            obs.running_jobs.iter().map(|j| j.id).collect::<Vec<_>>(),
+            vec![2, 4]
+        );
+        assert_eq!(obs.job_dirs, l.job_dirs);
+        assert!(
+            observe(&local("mint", Some(5)), &snap)
+                .0
+                .running_jobs
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_running_or_unknown_job_holds_back_config_rewrites() {
+        let snap = GiteaSnapshot {
+            runners: Ok(vec![remote(3, "mint")]),
+            waiting: vec![],
+            running: vec![],
+            running_known: true,
+            notes: vec![],
+        };
+        let mut obs = observe(&local("mint", Some(3)), &snap).0;
+        assert!(!job_in_progress(&obs, true));
+        assert!(job_in_progress(&obs, false));
+        obs.running_jobs.push(ActiveJob {
+            id: 1,
+            runner_id: 3,
+            run_id: 41,
+            run_attempt: 1,
+            name: "build".into(),
+            running_secs: 5,
+        });
+        assert!(job_in_progress(&obs, true));
+        obs.running_jobs.clear();
+        obs.gitea = GiteaSide::Found(GiteaRunnerView {
+            busy: true,
+            ..remote(3, "mint")
+        });
+        assert!(job_in_progress(&obs, true));
+
+        obs.config_drift = true;
+        obs.launchd = None;
+        let findings = health::classify(&obs, 600).1;
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let busy = Rerender {
+            config: Some("x".into()),
+            job_running: true,
+            ..Rerender::default()
+        };
+        let l = Layout::managed(Init::Launchd, "mint", std::path::Path::new("/Users/op"));
+        assert!(plan::heal_steps(&l, 501, ServiceState::Running, &findings, &busy).is_empty());
+        assert!(
+            plan::config_rewrite_deferral(&findings, &busy)
+                .unwrap()
+                .contains("deferred")
+        );
+    }
+
+    #[test]
+    fn config_drift_is_only_judged_for_managed_renders() {
+        assert!(!config_drifted(Some("a"), Some("a")));
+        assert!(config_drifted(Some("a"), Some("b")));
+        assert!(config_drifted(None, Some("b")));
+        assert!(!config_drifted(Some("a"), None));
+    }
+
+    #[test]
+    fn managed_config_renders_host_envs_and_skips_hand_placed_installs() {
+        let home = std::env::temp_dir().join(format!("gitea-drift-{}", std::process::id()));
+        let l = Layout::managed(Init::Launchd, "mint", &home);
+        let yaml = managed_config(&l, &local("mint", Some(3)))
+            .unwrap()
+            .unwrap();
+        assert!(yaml.contains("  fetch_timeout: 30s\n"), "{yaml}");
+        assert!(yaml.contains("\"SCCACHE_WRAP_TIMEOUT\": \"600\""), "{yaml}");
+        let mut hand = l.clone();
+        hand.managed = false;
+        assert_eq!(
+            managed_config(&hand, &local("mint", Some(3))).unwrap(),
+            None
+        );
     }
 
     fn admin() -> CallerIdentity {

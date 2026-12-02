@@ -6,6 +6,8 @@
 //! has stopped fetching tasks looks healthy to the service manager and dead to
 //! Gitea.
 
+use std::path::PathBuf;
+
 use plugin_toolkit::prelude::*;
 
 use super::layout::Mode;
@@ -55,6 +57,40 @@ pub struct WaitingJob {
     pub waited_secs: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveJob {
+    pub id: i64,
+    pub runner_id: i64,
+    pub run_id: i64,
+    pub run_attempt: i64,
+    pub name: String,
+    pub running_secs: i64,
+}
+
+/// A `<workdir_parent>/<hash>` job directory and what sccache-guard's rustc
+/// wrapper left in its `tmp`: `sccache-wrap.job` (`<run_id>[:<attempt>]`) and the
+/// `sccache-wrap.alive` heartbeat it touches while compiles make progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct JobDir {
+    pub dir: PathBuf,
+    pub run_id: Option<i64>,
+    pub run_attempt: Option<i64>,
+    pub heartbeat_age_secs: Option<i64>,
+}
+
+impl JobDir {
+    /// A bare run id matches only attempt 1.
+    pub fn is_for(&self, job: &ActiveJob) -> bool {
+        self.run_id == Some(job.run_id)
+            && match self.run_attempt {
+                Some(a) => a == job.run_attempt,
+                None => job.run_attempt == 1,
+            }
+    }
+}
+
 /// What Gitea said about this runner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GiteaSide {
@@ -84,6 +120,10 @@ pub struct Observation {
     pub waiting_jobs: Vec<WaitingJob>,
     /// Newest "failed to fetch task" log line, as evidence.
     pub last_fetch_error: Option<String>,
+    pub running_jobs: Vec<ActiveJob>,
+    pub job_dirs: Vec<JobDir>,
+    /// The on-disk config.yaml differs from what this plugin renders.
+    pub config_drift: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -104,6 +144,10 @@ pub enum FindingKind {
     NotRegistered,
     Disabled,
     GiteaUnavailable,
+    /// Host job whose sccache heartbeat stopped: typically a compile blocked
+    /// on a dead sccache storage connection.
+    JobStalled,
+    ConfigDrift,
 }
 
 /// What fixes a finding.
@@ -121,6 +165,9 @@ pub enum Remedy {
     RewriteUnit,
     /// Re-render config.yaml, then restart.
     RewriteConfig,
+    /// Create the job's sccache bypass flag so its rustc wrapper stops
+    /// waiting on sccache and compiles uncached.
+    BypassSccache,
     /// Needs an operator: re-register, re-enable, or fix credentials.
     Manual,
 }
@@ -131,6 +178,9 @@ pub struct Finding {
     pub kind: FindingKind,
     pub detail: String,
     pub remedy: Remedy,
+    /// For [`Remedy::BypassSccache`]: the flag file to create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass_flag: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -149,12 +199,78 @@ pub enum HealthStatus {
 /// before the runner counts as starved.
 pub const DEFAULT_STALL_AFTER_SECS: i64 = 600;
 
+/// How long a host job's sccache heartbeat may be silent before the job
+/// counts as stalled.
+pub const JOB_QUIET_AFTER_SECS: i64 = 600;
+
+pub const SCCACHE_BYPASS_FLAG: &str = "sccache-bypass";
+
 fn finding(kind: FindingKind, remedy: Remedy, detail: impl Into<String>) -> Finding {
     Finding {
         kind,
         detail: detail.into(),
         remedy,
+        bypass_flag: None,
     }
+}
+
+fn stalled_job(obs: &Observation) -> Option<Finding> {
+    let manual = |detail: String| Some(finding(FindingKind::JobStalled, Remedy::Manual, detail));
+    let old: Vec<&ActiveJob> = obs
+        .running_jobs
+        .iter()
+        .filter(|j| j.running_secs >= JOB_QUIET_AFTER_SECS)
+        .collect();
+    let job = match (old.as_slice(), obs.running_jobs.len()) {
+        ([], _) => return None,
+        ([job], 1) => *job,
+        _ => {
+            return manual(format!(
+                "{} jobs are in progress on this host runner; the stalled one cannot be told apart",
+                obs.running_jobs.len()
+            ));
+        }
+    };
+    let dirs: Vec<&JobDir> = obs.job_dirs.iter().filter(|d| d.is_for(job)).collect();
+    let base = format!(
+        "job #{} ('{}', run {} attempt {}) has run {}s",
+        job.id, job.name, job.run_id, job.run_attempt, job.running_secs
+    );
+    let [dir] = dirs.as_slice() else {
+        return manual(format!(
+            "{base}; {} job directories name run {}:{} in tmp/sccache-wrap.job, so its sccache state cannot be read",
+            dirs.len(),
+            job.run_id,
+            job.run_attempt
+        ));
+    };
+    let Some(quiet) = dir
+        .heartbeat_age_secs
+        .filter(|age| *age <= job.running_secs)
+    else {
+        return manual(format!(
+            "{base} with no sccache heartbeat since it started in {}; a stall cannot be judged",
+            dir.dir.display()
+        ));
+    };
+    if quiet < JOB_QUIET_AFTER_SECS {
+        return None;
+    }
+    let base = format!("{base}; its sccache heartbeat has been silent {quiet}s");
+    if obs.capacity != Some(1) {
+        return manual(format!(
+            "{base}; capacity is {:?}, not 1, so the job directory is not known to be this job's alone",
+            obs.capacity
+        ));
+    }
+    Some(Finding {
+        bypass_flag: Some(dir.dir.join("tmp").join(SCCACHE_BYPASS_FLAG)),
+        ..finding(
+            FindingKind::JobStalled,
+            Remedy::BypassSccache,
+            format!("{base}; the sccache bypass flag makes its rustc wrapper compile uncached"),
+        )
+    })
 }
 
 fn job_fits(job: &WaitingJob, runner_labels: &[String]) -> bool {
@@ -272,6 +388,21 @@ pub fn classify(obs: &Observation, stall_after_secs: i64) -> (HealthStatus, Vec<
         ));
     }
 
+    if running
+        && obs.mode == Some(Mode::Host)
+        && let Some(f) = stalled_job(obs)
+    {
+        findings.push(f);
+    }
+
+    if obs.config_drift {
+        findings.push(finding(
+            FindingKind::ConfigDrift,
+            Remedy::RewriteConfig,
+            "config.yaml differs from the managed render",
+        ));
+    }
+
     let has = |k: FindingKind| findings.iter().any(|f| f.kind == k);
     let status = if has(FindingKind::ServiceDown)
         || has(FindingKind::GiteaOffline)
@@ -307,6 +438,7 @@ pub fn mode_from_labels(labels: &[String]) -> Option<Mode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     fn gitea(status: &str, busy: bool) -> GiteaSide {
         GiteaSide::Found(GiteaRunnerView {
@@ -332,7 +464,37 @@ mod tests {
             gitea: g,
             waiting_jobs: vec![],
             last_fetch_error: None,
+            running_jobs: vec![],
+            job_dirs: vec![],
+            config_drift: false,
         }
+    }
+
+    fn job(run_id: i64, running: i64) -> ActiveJob {
+        ActiveJob {
+            id: 9,
+            runner_id: 3,
+            run_id,
+            run_attempt: 1,
+            name: "build".into(),
+            running_secs: running,
+        }
+    }
+
+    fn dir(name: &str, run_id: Option<i64>, age: Option<i64>) -> JobDir {
+        JobDir {
+            dir: PathBuf::from(format!("/w/{name}")),
+            run_id,
+            run_attempt: None,
+            heartbeat_age_secs: age,
+        }
+    }
+
+    fn stalled(jobs: Vec<ActiveJob>, dirs: Vec<JobDir>) -> Observation {
+        let mut o = obs(ServiceState::Running, gitea("active", true));
+        o.running_jobs = jobs;
+        o.job_dirs = dirs;
+        o
     }
 
     fn kinds(f: &[Finding]) -> Vec<FindingKind> {
@@ -455,6 +617,133 @@ mod tests {
         let (s, f) = classify(&obs(ServiceState::Running, GiteaSide::Missing), 600);
         assert_eq!(s, HealthStatus::Down);
         assert_eq!(f[0].remedy, Remedy::Manual);
+    }
+
+    #[test]
+    fn silent_heartbeat_is_stalled_and_repaired_by_the_bypass_flag() {
+        let o = stalled(
+            vec![job(41, 1_200)],
+            vec![
+                dir("other", Some(7), Some(5)),
+                dir("abc", Some(41), Some(900)),
+            ],
+        );
+        let (s, f) = classify(&o, 600);
+        assert_eq!(s, HealthStatus::Degraded);
+        assert_eq!(kinds(&f), vec![FindingKind::JobStalled]);
+        assert_eq!(f[0].remedy, Remedy::BypassSccache);
+        assert_eq!(
+            f[0].bypass_flag.as_deref(),
+            Some(Path::new("/w/abc/tmp/sccache-bypass"))
+        );
+    }
+
+    #[test]
+    fn live_heartbeat_young_jobs_and_docker_runners_are_not_stalled() {
+        for o in [
+            stalled(vec![job(41, 1_200)], vec![dir("abc", Some(41), Some(60))]),
+            stalled(vec![job(41, 300)], vec![dir("abc", Some(41), Some(900))]),
+            stalled(vec![], vec![dir("abc", Some(41), Some(900))]),
+        ] {
+            assert_eq!(classify(&o, 600).1, vec![]);
+        }
+        let mut o = stalled(vec![job(41, 1_200)], vec![dir("abc", Some(41), Some(900))]);
+        o.mode = Some(Mode::Docker);
+        assert_eq!(classify(&o, 600).1, vec![]);
+    }
+
+    #[test]
+    fn unprovable_stalls_are_report_only() {
+        let mut cap2 = stalled(vec![job(41, 1_200)], vec![dir("abc", Some(41), Some(900))]);
+        cap2.capacity = Some(2);
+        for (o, why) in [
+            (
+                stalled(vec![job(41, 1_200)], vec![dir("abc", Some(41), None)]),
+                "no sccache heartbeat",
+            ),
+            (
+                stalled(vec![job(41, 1_200)], vec![dir("abc", Some(7), Some(900))]),
+                "0 job directories",
+            ),
+            (
+                stalled(
+                    vec![job(41, 1_200)],
+                    vec![dir("a", Some(41), Some(900)), dir("b", Some(41), Some(900))],
+                ),
+                "2 job directories",
+            ),
+            (
+                stalled(
+                    vec![job(41, 1_200), job(42, 30)],
+                    vec![dir("abc", Some(41), Some(900))],
+                ),
+                "2 jobs are in progress",
+            ),
+            (cap2, "not 1"),
+        ] {
+            let (_, f) = classify(&o, 600);
+            assert_eq!(kinds(&f).last(), Some(&FindingKind::JobStalled), "{why}");
+            let f = f.last().unwrap();
+            assert_eq!(f.remedy, Remedy::Manual, "{why}");
+            assert_eq!(f.bypass_flag, None);
+            assert!(f.detail.contains(why), "{}", f.detail);
+        }
+    }
+
+    #[test]
+    fn job_dirs_match_on_attempt_and_heartbeats_older_than_the_job_do_not_count() {
+        let mut retry = job(41, 1_200);
+        retry.run_attempt = 2;
+        let mut stale = dir("prev", Some(41), Some(900));
+        stale.run_attempt = Some(1);
+        let mut current = dir("cur", Some(41), Some(900));
+        current.run_attempt = Some(2);
+        let (_, f) = classify(
+            &stalled(vec![retry.clone()], vec![stale.clone(), current]),
+            600,
+        );
+        assert_eq!(
+            f[0].bypass_flag.as_deref(),
+            Some(Path::new("/w/cur/tmp/sccache-bypass"))
+        );
+        let bare = dir("bare", Some(41), Some(900));
+        let (_, f) = classify(
+            &stalled(vec![retry.clone()], vec![stale, bare.clone()]),
+            600,
+        );
+        assert_eq!(f[0].remedy, Remedy::Manual);
+        assert!(f[0].detail.contains("0 job directories"), "{}", f[0].detail);
+        assert!(bare.is_for(&job(41, 1)));
+
+        let (_, f) = classify(
+            &stalled(vec![job(41, 700)], vec![dir("abc", Some(41), Some(900))]),
+            600,
+        );
+        assert_eq!(f[0].remedy, Remedy::Manual);
+        assert!(
+            f[0].detail
+                .contains("no sccache heartbeat since it started"),
+            "{}",
+            f[0].detail
+        );
+    }
+
+    #[test]
+    fn config_drift_with_a_running_job_is_still_reported() {
+        let mut o = stalled(vec![job(41, 30)], vec![]);
+        o.config_drift = true;
+        let (_, f) = classify(&o, 600);
+        assert_eq!(kinds(&f), vec![FindingKind::ConfigDrift]);
+    }
+
+    #[test]
+    fn config_drift_rewrites_the_config() {
+        let mut o = obs(ServiceState::Running, gitea("idle", false));
+        o.config_drift = true;
+        let (s, f) = classify(&o, 600);
+        assert_eq!(s, HealthStatus::Degraded);
+        assert_eq!(kinds(&f), vec![FindingKind::ConfigDrift]);
+        assert_eq!(f[0].remedy, Remedy::RewriteConfig);
     }
 
     #[test]

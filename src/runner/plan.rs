@@ -277,6 +277,13 @@ pub enum Step {
         path: PathBuf,
         state: RunnerState,
     },
+    /// Create `path`, or refresh its mtime, without following a symlink at
+    /// `root` or below it; jobs can write that subtree.
+    TouchFlag {
+        root: PathBuf,
+        path: PathBuf,
+        what: String,
+    },
 }
 
 fn run(argv: &[&str], tolerate_failure: bool) -> Step {
@@ -442,6 +449,11 @@ impl Step {
             }
             Step::CapturePid { layout } => {
                 PlannedChange::new(layout.service.clone(), "capture-pid")
+            }
+            Step::TouchFlag { path, what, .. } => {
+                PlannedChange::new(path.display().to_string(), "touch-flag").with_detail(format!(
+                    "{what} (created empty or mtime refreshed; symlinks and non-regular files refused)"
+                ))
             }
             Step::RecordRolledBack { state, .. } => {
                 PlannedChange::new("orca runner state".to_string(), "record-rolled-back")
@@ -1338,6 +1350,19 @@ pub fn upgrade_steps(
 pub struct Rerender {
     pub unit: Option<String>,
     pub config: Option<String>,
+    /// A job is in progress: config is neither rewritten nor applied by a
+    /// restart, which would kill the job.
+    pub job_running: bool,
+}
+
+/// Why a wanted config rewrite is held back, if it is.
+pub fn config_rewrite_deferral(findings: &[Finding], rerender: &Rerender) -> Option<String> {
+    (rerender.job_running
+        && rerender.config.is_some()
+        && findings.iter().any(|f| f.remedy == Remedy::RewriteConfig))
+    .then(|| {
+        "config.yaml rewrite deferred: a job is in progress and applying it restarts the runner; heal again once it is idle".to_string()
+    })
 }
 
 /// Steps that address `findings`. Reload subsumes restart and start (it
@@ -1350,7 +1375,16 @@ pub fn heal_steps(
     rerender: &Rerender,
 ) -> Vec<Step> {
     let wants = |r: Remedy| findings.iter().any(|f| f.remedy == r);
-    let mut steps = Vec::new();
+    let mut steps: Vec<Step> = findings
+        .iter()
+        .filter(|f| f.remedy == Remedy::BypassSccache)
+        .filter_map(|f| f.bypass_flag.clone())
+        .map(|path| Step::TouchFlag {
+            root: layout.data.clone(),
+            path,
+            what: "sccache bypass flag for the stalled job".to_string(),
+        })
+        .collect();
     let mut reload = wants(Remedy::Reload);
 
     if wants(Remedy::RewriteUnit) {
@@ -1379,6 +1413,7 @@ pub fn heal_steps(
 
     let mut restart = wants(Remedy::Restart);
     if wants(Remedy::RewriteConfig)
+        && !rerender.job_running
         && let Some(cfg) = &rerender.config
     {
         steps.push(Step::WriteFile {
@@ -1435,7 +1470,8 @@ pub fn touched_paths(steps: &[Step]) -> Vec<&Path> {
             | Step::Chmod { path, .. }
             | Step::Chown { path, .. }
             | Step::RecordState { path, .. }
-            | Step::ReconcileAccount { path, .. } => Some(path.as_path()),
+            | Step::ReconcileAccount { path, .. }
+            | Step::TouchFlag { path, .. } => Some(path.as_path()),
             Step::InstallBinary { dest, .. } | Step::InstallRegistration { dest, .. } => {
                 Some(dest.as_path())
             }
@@ -1468,6 +1504,7 @@ mod tests {
             kind,
             detail: String::new(),
             remedy,
+            bypass_flag: None,
         }
     }
 
@@ -2280,6 +2317,74 @@ mod tests {
     }
 
     #[test]
+    fn heal_bypasses_sccache_for_a_stalled_job_without_restarting() {
+        let l = layout(Init::Launchd);
+        let flag = crate::runner::render::workdir_parent(&l).join("abc/tmp/sccache-bypass");
+        let steps = heal_steps(
+            &l,
+            501,
+            ServiceState::Running,
+            &[Finding {
+                bypass_flag: Some(flag.clone()),
+                ..finding(FindingKind::JobStalled, Remedy::BypassSccache)
+            }],
+            &Rerender::default(),
+        );
+        assert_eq!(
+            actions(&steps),
+            vec![format!("touch-flag {}", flag.display())]
+        );
+        assert!(matches!(&steps[0], Step::TouchFlag { root, .. } if root == &l.data));
+        assert_eq!(touched_paths(&steps), vec![flag.as_path()]);
+        assert!(
+            heal_steps(
+                &l,
+                501,
+                ServiceState::Running,
+                &[finding(FindingKind::JobStalled, Remedy::Manual)],
+                &Rerender::default(),
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn heal_never_rewrites_config_or_restarts_under_a_running_job() {
+        let l = layout(Init::Launchd);
+        let busy = Rerender {
+            config: Some("x".into()),
+            job_running: true,
+            ..Rerender::default()
+        };
+        let drift = [finding(FindingKind::ConfigDrift, Remedy::RewriteConfig)];
+        assert!(heal_steps(&l, 501, ServiceState::Running, &drift, &busy).is_empty());
+        assert!(config_rewrite_deferral(&drift, &busy).is_some());
+        let idle = Rerender {
+            job_running: false,
+            ..busy.clone()
+        };
+        assert!(config_rewrite_deferral(&drift, &idle).is_none());
+        assert!(
+            heal_steps(&l, 501, ServiceState::Running, &drift, &idle)
+                .iter()
+                .any(|s| matches!(s, Step::WriteFile { path, .. } if path == &l.config))
+        );
+
+        let flag = l.data.join("work/abc/tmp/sccache-bypass");
+        let stalled = [
+            Finding {
+                bypass_flag: Some(flag.clone()),
+                ..finding(FindingKind::JobStalled, Remedy::BypassSccache)
+            },
+            finding(FindingKind::ConfigDrift, Remedy::RewriteConfig),
+        ];
+        assert_eq!(
+            actions(&heal_steps(&l, 501, ServiceState::Running, &stalled, &busy)),
+            vec![format!("touch-flag {}", flag.display())]
+        );
+    }
+
+    #[test]
     fn heal_rewrites_a_throttled_plist_and_rebootstraps() {
         let l = layout(Init::Launchd);
         let steps = heal_steps(
@@ -2293,6 +2398,7 @@ mod tests {
             &Rerender {
                 unit: Some("<plist/>".into()),
                 config: None,
+                job_running: false,
             },
         );
         let a = actions(&steps);
@@ -2334,6 +2440,7 @@ mod tests {
             &Rerender {
                 unit: Some("[Unit]".into()),
                 config: None,
+                job_running: false,
             },
         );
         let a = actions(&steps);
@@ -2362,6 +2469,7 @@ mod tests {
             &Rerender {
                 unit: None,
                 config: Some("capacity: 1".into()),
+                job_running: false,
             },
         );
         let a = actions(&steps);
