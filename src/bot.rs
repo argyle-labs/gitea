@@ -644,7 +644,7 @@ async fn set_password(cfg: &Config, username: &str) -> Result<String> {
         return Err(status_error(
             "set bot password",
             status,
-            &scrub(&body.replace(&password, "<redacted>")),
+            &plugin_toolkit::scrub::redact_values(&body, &[&password]),
         ));
     }
     Ok(password)

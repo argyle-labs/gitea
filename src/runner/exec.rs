@@ -96,11 +96,7 @@ pub(crate) fn chown(path: &Path, uid: Option<u32>, gid: u32, recursive: bool) ->
 }
 
 fn scrub(text: &str, secret: &str) -> String {
-    if secret.is_empty() {
-        text.to_string()
-    } else {
-        text.replace(secret, "<redacted>")
-    }
+    plugin_toolkit::scrub::redact_values(text, &[secret])
 }
 
 /// `act_runner register` argv. Takes no token: it travels only in
@@ -673,7 +669,10 @@ mod tests {
 
     #[test]
     fn scrub_redacts_the_token() {
-        assert_eq!(scrub("bad token abc123", "abc123"), "bad token <redacted>");
+        assert_eq!(
+            scrub("bad token abc123", "abc123"),
+            format!("bad token {}", plugin_toolkit::scrub::REDACTED)
+        );
     }
 
     #[tokio::test]
