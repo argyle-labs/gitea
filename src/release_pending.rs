@@ -1,0 +1,775 @@
+//! Pending (draft) releases: `gitea.release.pending` lists them and
+//! `gitea.release.publish` publishes the newest non-stale draft per channel.
+
+use std::time::{Duration, Instant};
+
+use plugin_toolkit::contract::plan::{ExecutionPlan, PlannedChange};
+use plugin_toolkit::prelude::*;
+use plugin_toolkit::time::Timestamp;
+
+use crate::Config;
+use crate::generated::types;
+use crate::releases::{
+    DEFAULT_ORG, ReleaseKind, bounded, get_json, json_array, org_repos, real_time, release_kind,
+    repo_path,
+};
+use crate::runner::api::verified_client;
+
+const MAIN: &str = "main";
+const DEFAULT_WAIT_SECS: u64 = 600;
+const MAX_WAIT_SECS: u64 = 1800;
+const POLL: Duration = Duration::from_secs(15);
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelFilter {
+    Rc,
+    Stable,
+    #[default]
+    Both,
+}
+
+impl ChannelFilter {
+    pub fn includes(self, kind: ReleaseKind) -> bool {
+        match self {
+            ChannelFilter::Both => true,
+            ChannelFilter::Rc => kind == ReleaseKind::Rc,
+            ChannelFilter::Stable => kind == ReleaseKind::Stable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRelease {
+    pub repo: String,
+    pub tag: String,
+    pub channel: ReleaseKind,
+    pub release_id: i64,
+    pub created_at: Option<Timestamp>,
+    /// `None` when main's head or the tag's commit could not be read.
+    pub at_main_head: Option<bool>,
+}
+
+/// Every release of a repo, drafts and published, newest first as Gitea returns them.
+async fn all_releases(cfg: &Config, repo: &str) -> Result<Vec<types::Release>> {
+    crate::releases::get_pages(
+        cfg,
+        &format!("{}/releases", repo_path(repo)?),
+        json_array,
+        |_| true,
+    )
+    .await
+}
+
+fn secs(t: &Option<Timestamp>) -> i64 {
+    t.as_ref().map(|t| t.unix_seconds()).unwrap_or(0)
+}
+
+fn pending_of(repo: &str, r: &types::Release) -> Option<PendingRelease> {
+    if !r.draft.unwrap_or(false) {
+        return None;
+    }
+    let tag = r.tag_name.clone().unwrap_or_default();
+    Some(PendingRelease {
+        repo: repo.to_string(),
+        channel: release_kind(&tag, r.prerelease.unwrap_or(false)),
+        tag,
+        release_id: r.id?,
+        created_at: real_time(r.created_at.as_ref()),
+        at_main_head: None,
+    })
+}
+
+#[derive(Deserialize)]
+struct RawBranch {
+    commit: RawCommit,
+}
+
+#[derive(Deserialize)]
+struct RawCommit {
+    #[serde(alias = "sha")]
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct RawTag {
+    commit: RawCommit,
+}
+
+/// A draft's tag usually does not exist until it is published, so fall back
+/// to the commit the draft targets.
+async fn tag_commit(cfg: &Config, repo: &str, tag: &str, target: Option<&str>) -> Option<String> {
+    let path = format!(
+        "{}/tags/{}",
+        repo_path(repo).ok()?,
+        plugin_toolkit::url::encode(tag)
+    );
+    match get_json::<RawTag>(cfg, &path).await {
+        Ok(t) => Some(t.commit.id),
+        Err(_) => target.map(str::to_string),
+    }
+}
+
+pub fn points_at_head(commit: &str, head: &str) -> bool {
+    commit == MAIN || commit == head
+}
+
+async fn repo_pending(
+    cfg: &Config,
+    repo: &str,
+) -> Result<(Vec<types::Release>, Vec<PendingRelease>)> {
+    let releases = all_releases(cfg, repo).await?;
+    let drafts: Vec<(PendingRelease, Option<String>)> = releases
+        .iter()
+        .filter_map(|r| pending_of(repo, r).map(|p| (p, r.target_commitish.clone())))
+        .collect();
+    if drafts.is_empty() {
+        return Ok((releases, vec![]));
+    }
+    let head = get_json::<RawBranch>(cfg, &format!("{}/branches/{MAIN}", repo_path(repo)?))
+        .await
+        .ok()
+        .map(|b| b.commit.id);
+    let mut out = Vec::with_capacity(drafts.len());
+    for (mut p, target) in drafts {
+        if let Some(head) = &head {
+            p.at_main_head = tag_commit(cfg, repo, &p.tag, target.as_deref())
+                .await
+                .map(|c| points_at_head(&c, head));
+        }
+        out.push(p);
+    }
+    Ok((releases, out))
+}
+
+fn qualify(repo: &str, org: &str) -> String {
+    if repo.contains('/') {
+        repo.to_string()
+    } else {
+        format!("{org}/{repo}")
+    }
+}
+
+async fn target_repos(cfg: &Config, org: &str, repo: Option<&str>) -> Result<Vec<String>> {
+    match repo {
+        Some(r) => Ok(vec![qualify(r, org)]),
+        None => org_repos(cfg, org).await,
+    }
+}
+
+struct RepoScan {
+    repo: String,
+    releases: Vec<types::Release>,
+    pending: Vec<PendingRelease>,
+}
+
+async fn scan(cfg: &Config, org: &str, repo: Option<&str>) -> Result<(Vec<RepoScan>, Vec<String>)> {
+    let repos = target_repos(cfg, org, repo).await?;
+    let fetched = bounded(repos, |repo| async move {
+        let got = repo_pending(cfg, &repo).await;
+        (repo, got)
+    })
+    .await;
+    let mut scans = Vec::new();
+    let mut notes = Vec::new();
+    for (repo, got) in fetched {
+        match got {
+            Ok((releases, pending)) => scans.push(RepoScan {
+                repo,
+                releases,
+                pending,
+            }),
+            Err(e) => notes.push(format!("{repo}: {e:#}")),
+        }
+    }
+    Ok((scans, notes))
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct PendingArgs {
+    /// Registered Gitea endpoint.
+    #[arg(long)]
+    pub endpoint: String,
+    /// Organization to scan (default argyle-labs).
+    #[arg(long)]
+    #[serde(default)]
+    pub org: Option<String>,
+    /// One repo (`name` or `owner/name`); omitted, every repo in the org.
+    #[arg(long)]
+    #[serde(default)]
+    pub repo: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingOutput {
+    pub releases: Vec<PendingRelease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+pub async fn list_pending(cfg: &Config, org: &str, repo: Option<&str>) -> Result<PendingOutput> {
+    let (scans, notes) = scan(cfg, org, repo).await?;
+    let mut releases: Vec<PendingRelease> = scans.into_iter().flat_map(|s| s.pending).collect();
+    releases.sort_by(|a, b| {
+        a.repo
+            .cmp(&b.repo)
+            .then(secs(&b.created_at).cmp(&secs(&a.created_at)))
+    });
+    Ok(PendingOutput { releases, notes })
+}
+
+/// Draft releases awaiting publication, with their channel and whether they
+/// would tag main's head.
+#[orca_tool(domain = "gitea", verb = "release.pending", role = "read")]
+pub async fn gitea_release_pending(args: PendingArgs, _ctx: &ToolCtx) -> Result<PendingOutput> {
+    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
+    list_pending(
+        &cfg,
+        args.org.as_deref().unwrap_or(DEFAULT_ORG),
+        args.repo.as_deref(),
+    )
+    .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PublishAction {
+    Publish,
+    Skip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishResult {
+    pub repo: String,
+    pub tag: String,
+    pub channel: ReleaseKind,
+    pub release_id: i64,
+    pub action: PublishAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub published: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl PublishResult {
+    fn new(p: &PendingRelease, action: PublishAction, reason: Option<String>) -> Self {
+        Self {
+            repo: p.repo.clone(),
+            tag: p.tag.clone(),
+            channel: p.channel,
+            release_id: p.release_id,
+            action,
+            reason,
+            published: false,
+            error: None,
+        }
+    }
+}
+
+/// Newest published `created_at` per channel among `releases`.
+fn newest_published(releases: &[types::Release], channel: ReleaseKind) -> Option<i64> {
+    releases
+        .iter()
+        .filter(|r| !r.draft.unwrap_or(false))
+        .filter(|r| {
+            release_kind(
+                r.tag_name.as_deref().unwrap_or(""),
+                r.prerelease.unwrap_or(false),
+            ) == channel
+        })
+        .map(|r| secs(&real_time(r.created_at.as_ref())))
+        .max()
+}
+
+/// Per channel, publish only the newest draft; older drafts and drafts that a
+/// newer published release has already superseded are skipped.
+pub fn select_publish(
+    releases: &[types::Release],
+    pending: &[PendingRelease],
+    channel: ChannelFilter,
+    tag: Option<&str>,
+) -> Vec<PublishResult> {
+    let mut out = Vec::new();
+    for kind in [ReleaseKind::Rc, ReleaseKind::Stable] {
+        if !channel.includes(kind) {
+            continue;
+        }
+        let mut drafts: Vec<&PendingRelease> = pending
+            .iter()
+            .filter(|p| p.channel == kind && tag.is_none_or(|t| p.tag == t))
+            .collect();
+        drafts.sort_by_key(|p| std::cmp::Reverse(secs(&p.created_at)));
+        let published = newest_published(releases, kind);
+        for (i, p) in drafts.into_iter().enumerate() {
+            let result = if published.is_some_and(|at| at > secs(&p.created_at)) {
+                PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some("stale: a newer release of this channel is published".into()),
+                )
+            } else if i > 0 {
+                PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some("superseded by a newer draft".into()),
+                )
+            } else {
+                PublishResult::new(p, PublishAction::Publish, None)
+            };
+            out.push(result);
+        }
+    }
+    out
+}
+
+async fn publish_one(cfg: &Config, repo: &str, id: i64) -> Result<()> {
+    let path = format!("{}/releases/{id}", repo_path(repo)?);
+    let url = format!("{}{path}", cfg.base_url.trim_end_matches('/'));
+    let resp = verified_client(cfg)?
+        .patch(url)
+        .json(&json!({ "draft": false }))
+        .send()
+        .await
+        .map_err(|e| anyhow!("PATCH {path}: {e}"))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        let body = resp.text().await.unwrap_or_default();
+        let excerpt: String = body.trim().chars().take(300).collect();
+        bail!("PATCH {path}: HTTP {status}: {excerpt}");
+    }
+    Ok(())
+}
+
+async fn apply(cfg: &Config, r: &mut PublishResult) {
+    match publish_one(cfg, &r.repo, r.release_id).await {
+        Ok(()) => r.published = true,
+        Err(e) => r.error = Some(format!("{e:#}")),
+    }
+}
+
+/// `v1.2.3-rc.4` -> `v1.2.3`: the stable tag `release.yml` drafts for an rc.
+pub fn stable_tag_for(rc_tag: &str) -> &str {
+    rc_tag.split_once("-rc").map_or(rc_tag, |(base, _)| base)
+}
+
+/// Poll until the stable draft `release.yml` makes for `rc` appears.
+async fn await_stable(
+    cfg: &Config,
+    rc: &PublishResult,
+    deadline: Instant,
+    poll: Duration,
+) -> Result<Option<PendingRelease>> {
+    let want = stable_tag_for(&rc.tag);
+    loop {
+        let (_, pending) = repo_pending(cfg, &rc.repo).await?;
+        if let Some(p) = pending
+            .into_iter()
+            .find(|p| p.channel == ReleaseKind::Stable && p.tag == want)
+        {
+            return Ok(Some(p));
+        }
+        if Instant::now() + poll > deadline {
+            return Ok(None);
+        }
+        plugin_toolkit::time::sleep(poll).await;
+    }
+}
+
+#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
+pub struct PublishArgs {
+    /// Registered Gitea endpoint.
+    #[arg(long)]
+    pub endpoint: String,
+    /// Organization to scan (default argyle-labs).
+    #[arg(long)]
+    #[serde(default)]
+    pub org: Option<String>,
+    /// One repo (`name` or `owner/name`); omitted, every repo in the org.
+    #[arg(long)]
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// Which channels to publish.
+    #[arg(long, value_enum, default_value_t = ChannelFilter::Both)]
+    #[serde(default)]
+    pub channel: ChannelFilter,
+    /// Only the draft with this tag.
+    #[arg(long)]
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// Publish. Omitted, returns the plan and changes nothing.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+    /// After publishing an rc, wait for its stable draft and publish that too
+    /// when the channel includes stable.
+    #[arg(long)]
+    #[serde(default)]
+    pub wait: bool,
+    /// Upper bound on `--wait`, in seconds (default 600, max 1800).
+    #[arg(long)]
+    #[serde(default)]
+    pub wait_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishOutput {
+    pub dry_run: bool,
+    pub plan: ExecutionPlan,
+    pub results: Vec<PublishResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+pub async fn publish_pending(
+    cfg: &Config,
+    args: &PublishArgs,
+    tool: &str,
+    poll: Duration,
+) -> Result<PublishOutput> {
+    let org = args.org.as_deref().unwrap_or(DEFAULT_ORG);
+    let (scans, mut notes) = scan(cfg, org, args.repo.as_deref()).await?;
+    let mut results: Vec<PublishResult> = scans
+        .iter()
+        .flat_map(|s| select_publish(&s.releases, &s.pending, args.channel, args.tag.as_deref()))
+        .collect();
+    let changes: Vec<PlannedChange> = results
+        .iter()
+        .filter(|r| r.action == PublishAction::Publish)
+        .map(|r| {
+            PlannedChange::new(format!("{}#{}", r.repo, r.release_id), "publish-release")
+                .with_detail(format!("{} ({:?})", r.tag, r.channel).to_lowercase())
+        })
+        .collect();
+    let plan = ExecutionPlan::generic(tool, plugin_toolkit::serde_json::to_value(args)?.into())
+        .detailed(
+            format!("publish {} draft release(s)", changes.len()),
+            changes,
+        );
+    if !args.execute {
+        return Ok(PublishOutput {
+            dry_run: true,
+            plan,
+            results,
+            notes,
+        });
+    }
+    let deadline = Instant::now()
+        + Duration::from_secs(
+            args.wait_secs
+                .unwrap_or(DEFAULT_WAIT_SECS)
+                .min(MAX_WAIT_SECS),
+        );
+    let mut followups = Vec::new();
+    for r in results
+        .iter_mut()
+        .filter(|r| r.action == PublishAction::Publish)
+    {
+        apply(cfg, r).await;
+        if !(args.wait
+            && r.published
+            && r.channel == ReleaseKind::Rc
+            && args.channel.includes(ReleaseKind::Stable))
+        {
+            continue;
+        }
+        let already = scans.iter().any(|s| {
+            s.repo == r.repo
+                && s.pending
+                    .iter()
+                    .any(|p| p.channel == ReleaseKind::Stable && p.tag == stable_tag_for(&r.tag))
+        });
+        if already {
+            continue;
+        }
+        match await_stable(cfg, r, deadline, poll).await {
+            Ok(Some(p)) => {
+                let mut f = PublishResult::new(
+                    &p,
+                    PublishAction::Publish,
+                    Some(format!("stable draft for {}", r.tag)),
+                );
+                apply(cfg, &mut f).await;
+                followups.push(f);
+            }
+            Ok(None) => notes.push(format!(
+                "{}: no stable draft for {} before the wait ran out",
+                r.repo, r.tag
+            )),
+            Err(e) => notes.push(format!("{}: waiting for the stable draft: {e:#}", r.repo)),
+        }
+    }
+    results.extend(followups);
+    Ok(PublishOutput {
+        dry_run: false,
+        plan,
+        results,
+        notes,
+    })
+}
+
+/// Publish pending draft releases: per repo, the newest non-stale draft of each
+/// selected channel.
+// TODO(mfa): declare the fresh-MFA requirement here once core supports it.
+#[orca_tool(
+    domain = "gitea",
+    verb = "release.publish",
+    data_mutation = true,
+    role = "admin",
+    execute_gated = false
+)]
+pub async fn gitea_release_publish(args: PublishArgs, ctx: &ToolCtx) -> Result<PublishOutput> {
+    const TOOL: &str = "gitea.release.publish";
+    // The plan enumerates every draft, so a dry run needs admin too.
+    require_admin(TOOL, ctx)?;
+    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
+    publish_pending(&cfg, &args, TOOL, POLL).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn rel(id: i64, tag: &str, draft: bool, pre: bool, created: &str) -> types::Release {
+        plugin_toolkit::serde_json::from_value(json!({
+            "id": id, "tag_name": tag, "draft": draft, "prerelease": pre,
+            "created_at": created, "target_commitish": "main",
+        }))
+        .unwrap()
+    }
+
+    fn pending(repo: &str, releases: &[types::Release]) -> Vec<PendingRelease> {
+        releases
+            .iter()
+            .filter_map(|r| pending_of(repo, r))
+            .collect()
+    }
+
+    #[test]
+    fn channel_is_rc_when_prerelease_otherwise_stable() {
+        let p = pending(
+            "o/r",
+            &[
+                rel(1, "v1.0.0-rc.1", true, true, "2026-12-01T00:00:00Z"),
+                rel(2, "v1.0.0", true, false, "2026-12-01T00:00:00Z"),
+                rel(3, "v0.9.0", false, false, "2026-11-01T00:00:00Z"),
+            ],
+        );
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].channel, ReleaseKind::Rc);
+        assert_eq!(p[1].channel, ReleaseKind::Stable);
+        assert_eq!(p[1].release_id, 2);
+    }
+
+    #[test]
+    fn newest_draft_per_channel_and_stale_skipped() {
+        let releases = vec![
+            rel(1, "v1.1.0-rc.2", true, true, "2026-12-02T00:00:00Z"),
+            rel(2, "v1.1.0-rc.1", true, true, "2026-12-01T00:00:00Z"),
+            rel(3, "v1.0.0", true, false, "2026-11-01T00:00:00Z"),
+            rel(4, "v1.0.1", false, false, "2026-11-15T00:00:00Z"),
+        ];
+        let got = select_publish(
+            &releases,
+            &pending("o/r", &releases),
+            ChannelFilter::Both,
+            None,
+        );
+        let by_id = |id| got.iter().find(|r| r.release_id == id).unwrap();
+        assert_eq!(by_id(1).action, PublishAction::Publish);
+        assert_eq!(by_id(2).action, PublishAction::Skip);
+        assert!(by_id(2).reason.as_deref().unwrap().contains("superseded"));
+        assert_eq!(by_id(3).action, PublishAction::Skip);
+        assert!(by_id(3).reason.as_deref().unwrap().starts_with("stale"));
+    }
+
+    #[test]
+    fn channel_and_tag_filters_narrow_the_selection() {
+        let releases = vec![
+            rel(1, "v1.1.0-rc.2", true, true, "2026-12-02T00:00:00Z"),
+            rel(2, "v1.1.0-rc.1", true, true, "2026-12-01T00:00:00Z"),
+            rel(3, "v1.0.0", true, false, "2026-11-01T00:00:00Z"),
+        ];
+        let p = pending("o/r", &releases);
+        let stable = select_publish(&releases, &p, ChannelFilter::Stable, None);
+        assert_eq!(
+            stable.iter().map(|r| r.release_id).collect::<Vec<_>>(),
+            vec![3]
+        );
+        let tagged = select_publish(&releases, &p, ChannelFilter::Both, Some("v1.1.0-rc.1"));
+        assert_eq!(tagged.len(), 1);
+        assert_eq!(tagged[0].release_id, 2);
+        assert_eq!(tagged[0].action, PublishAction::Publish);
+    }
+
+    #[test]
+    fn stable_tag_strips_the_rc_suffix_and_head_matches() {
+        assert_eq!(stable_tag_for("v1.2.3-rc.4"), "v1.2.3");
+        assert_eq!(stable_tag_for("v1.2.3"), "v1.2.3");
+        assert!(points_at_head("abc", "abc"));
+        assert!(points_at_head("main", "abc"));
+        assert!(!points_at_head("def", "abc"));
+        assert_eq!(qualify("r", "o"), "o/r");
+        assert_eq!(qualify("x/r", "o"), "x/r");
+    }
+
+    fn caller(role: &str) -> plugin_toolkit::contract::CallerIdentity {
+        plugin_toolkit::contract::CallerIdentity {
+            user_id: "u".into(),
+            username: "op".into(),
+            role: role.into(),
+            can_mutate: true,
+        }
+    }
+
+    #[test]
+    fn publish_requires_admin_and_refusal_reveals_nothing() {
+        assert_eq!(
+            plugin_toolkit::dispatch::required_role("gitea.release.publish"),
+            Some("admin")
+        );
+        let mut ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        ctx.set_caller(Some(caller("user")));
+        let args: PublishArgs =
+            plugin_toolkit::serde_json::from_value(json!({"endpoint": "e"})).unwrap();
+        assert!(!args.execute);
+        assert_eq!(args.channel, ChannelFilter::Both);
+        let err = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(gitea_release_publish(args, &ctx))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("permission denied"), "{err}");
+        assert!(!err.contains("admin") && !err.contains("op"), "{err}");
+    }
+
+    const RELEASES: &str = r#"[
+        {"id":1,"tag_name":"v1.1.0-rc.1","draft":true,"prerelease":true,"created_at":"2026-12-02T00:00:00Z","target_commitish":"main"},
+        {"id":2,"tag_name":"v1.0.0","draft":false,"prerelease":false,"created_at":"2026-11-01T00:00:00Z"}
+    ]"#;
+
+    fn run_mock(
+        stable_after_publish: bool,
+        f: impl FnOnce(Config) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+    ) -> Vec<String> {
+        let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = calls.clone();
+        plugin_toolkit::capsink::with_cap_sink(
+            Box::new(move |_c: &str, json: &str| {
+                let req: plugin_toolkit::serde_json::Value =
+                    plugin_toolkit::serde_json::from_str(json).unwrap();
+                let method = req["method"].as_str().unwrap_or("GET").to_uppercase();
+                let url = req["url"].as_str().unwrap_or_default().to_string();
+                let published = seen.lock().unwrap().iter().any(|c| c.starts_with("PATCH"));
+                seen.lock().unwrap().push(format!("{method} {url}"));
+                let (status, body) = if method == "PATCH" {
+                    (200, "{}".to_string())
+                } else if url.contains("/releases") {
+                    let body = if stable_after_publish && published {
+                        r#"[{"id":5,"tag_name":"v1.1.0","draft":true,"prerelease":false,"created_at":"2026-12-02T01:00:00Z","target_commitish":"main"}]"#.to_string()
+                    } else {
+                        RELEASES.to_string()
+                    };
+                    (200, body)
+                } else if url.contains("/branches/main") {
+                    (200, r#"{"commit":{"id":"abc"}}"#.to_string())
+                } else {
+                    (404, "{}".to_string())
+                };
+                Ok(json!({"status": status, "headers": [], "body": body.into_bytes()}).to_string())
+            }),
+            || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(f(Config::new("https://rel.test/api/v1", "k")))
+            },
+        );
+        calls.lock().unwrap().clone()
+    }
+
+    fn args(execute: bool, wait: bool) -> PublishArgs {
+        PublishArgs {
+            endpoint: "e".into(),
+            org: None,
+            repo: Some("o/r".into()),
+            channel: ChannelFilter::Both,
+            tag: None,
+            execute,
+            wait,
+            wait_secs: Some(5),
+        }
+    }
+
+    #[test]
+    fn pending_list_reports_head_from_the_draft_target() {
+        run_mock(false, |cfg| {
+            Box::pin(async move {
+                let out = list_pending(&cfg, "o", Some("r")).await.unwrap();
+                assert_eq!(out.releases.len(), 1);
+                assert_eq!(out.releases[0].at_main_head, Some(true));
+                assert_eq!(out.releases[0].channel, ReleaseKind::Rc);
+            })
+        });
+    }
+
+    #[test]
+    fn dry_run_patches_nothing() {
+        let calls = run_mock(false, |cfg| {
+            Box::pin(async move {
+                let out = publish_pending(&cfg, &args(false, false), "t", Duration::ZERO)
+                    .await
+                    .unwrap();
+                assert!(out.dry_run);
+                assert_eq!(out.results.len(), 1);
+                assert!(!out.results[0].published);
+            })
+        });
+        assert!(!calls.iter().any(|c| c.starts_with("PATCH")), "{calls:?}");
+    }
+
+    #[test]
+    fn execute_patches_the_selected_draft() {
+        let calls = run_mock(false, |cfg| {
+            Box::pin(async move {
+                let out = publish_pending(&cfg, &args(true, false), "t", Duration::ZERO)
+                    .await
+                    .unwrap();
+                assert!(!out.dry_run);
+                assert!(out.results[0].published);
+            })
+        });
+        let patches: Vec<_> = calls.iter().filter(|c| c.starts_with("PATCH")).collect();
+        assert_eq!(patches.len(), 1);
+        assert!(patches[0].ends_with("/repos/o/r/releases/1"), "{patches:?}");
+    }
+
+    #[test]
+    fn wait_publishes_the_stable_draft_that_follows_an_rc() {
+        let calls = run_mock(true, |cfg| {
+            Box::pin(async move {
+                let out = publish_pending(&cfg, &args(true, true), "t", Duration::ZERO)
+                    .await
+                    .unwrap();
+                assert_eq!(out.results.len(), 2, "{:?}", out.results);
+                assert_eq!(out.results[1].release_id, 5);
+                assert!(out.results[1].published);
+            })
+        });
+        assert!(
+            calls
+                .iter()
+                .any(|c| c == "PATCH https://rel.test/api/v1/repos/o/r/releases/5")
+        );
+    }
+}
