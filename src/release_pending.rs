@@ -113,8 +113,9 @@ async fn tag_commit(cfg: &Config, repo: &str, tag: &str, target: Option<&str>) -
     }
 }
 
-pub fn points_at_head(commit: &str, head: &str) -> bool {
-    commit == MAIN || commit == head
+/// A branch target names no commit until publish, so whether it is at head is unknown.
+pub fn points_at_head(commit: &str, head: &str) -> Option<bool> {
+    is_sha(commit).then(|| commit == head)
 }
 
 async fn repo_pending(
@@ -138,7 +139,7 @@ async fn repo_pending(
         if let Some(head) = &head {
             p.at_main_head = tag_commit(cfg, repo, &p.tag, target.as_deref())
                 .await
-                .map(|c| points_at_head(&c, head));
+                .and_then(|c| points_at_head(&c, head));
         }
         out.push(p);
     }
@@ -310,6 +311,11 @@ pub fn select_publish(
             .filter(|p| p.channel == kind && tag.is_none_or(|t| p.tag == t))
         {
             match version(&p.tag) {
+                _ if !targets_a_commit(releases, p) => out.push(PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some("draft must target a commit SHA, not a branch".into()),
+                )),
                 Some(v) => drafts.push((v, p)),
                 None => out.push(PublishResult::new(
                     p,
@@ -352,6 +358,16 @@ pub fn select_publish(
         }
     }
     out
+}
+
+/// Publishing a branch-target draft tags the branch head at that moment, which may
+/// not be the commit its artifacts were built from.
+fn targets_a_commit(releases: &[types::Release], p: &PendingRelease) -> bool {
+    releases
+        .iter()
+        .find(|r| r.id == Some(p.release_id))
+        .and_then(|r| r.target_commitish.as_deref())
+        .is_some_and(is_sha)
 }
 
 async fn publish_one(cfg: &Config, repo: &str, id: i64) -> Result<()> {
@@ -647,10 +663,12 @@ mod tests {
     fn rel(id: i64, tag: &str, draft: bool, pre: bool, created: &str) -> types::Release {
         plugin_toolkit::serde_json::from_value(json!({
             "id": id, "tag_name": tag, "draft": draft, "prerelease": pre,
-            "created_at": created, "target_commitish": "main",
+            "created_at": created, "target_commitish": SHA,
         }))
         .unwrap()
     }
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn pending(repo: &str, releases: &[types::Release]) -> Vec<PendingRelease> {
         releases
@@ -800,9 +818,10 @@ mod tests {
     fn stable_tag_strips_the_rc_suffix_and_head_matches() {
         assert_eq!(stable_tag_for("v1.2.3-rc.4"), "v1.2.3");
         assert_eq!(stable_tag_for("v1.2.3"), "v1.2.3");
-        assert!(points_at_head("abc", "abc"));
-        assert!(points_at_head("main", "abc"));
-        assert!(!points_at_head("def", "abc"));
+        let other = "f".repeat(40);
+        assert_eq!(points_at_head(SHA, SHA), Some(true));
+        assert_eq!(points_at_head(&other, SHA), Some(false));
+        assert_eq!(points_at_head("main", SHA), None);
         assert_eq!(qualify("r", "o"), "o/r");
         assert_eq!(qualify("x/r", "o"), "x/r");
     }
@@ -840,13 +859,30 @@ mod tests {
     }
 
     const RELEASES: &str = r#"[
-        {"id":1,"tag_name":"v1.1.0-rc.1","draft":true,"prerelease":true,"created_at":"2026-12-02T00:00:00Z","target_commitish":"main"},
+        {"id":1,"tag_name":"v1.1.0-rc.1","draft":true,"prerelease":true,"created_at":"2026-12-02T00:00:00Z","target_commitish":"0123456789abcdef0123456789abcdef01234567"},
         {"id":2,"tag_name":"v1.0.0","draft":false,"prerelease":false,"created_at":"2026-11-01T00:00:00Z"}
     ]"#;
 
+    type MockBody =
+        Box<dyn FnOnce(Config) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>;
+
     fn run_mock(
         stable_after_publish: bool,
-        f: impl FnOnce(Config) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+        f: impl FnOnce(Config) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> + 'static,
+    ) -> Vec<String> {
+        run_mock_with(
+            RELEASES.to_string(),
+            true,
+            stable_after_publish,
+            Box::new(f),
+        )
+    }
+
+    fn run_mock_with(
+        releases: String,
+        rc_tagged: bool,
+        stable_after_publish: bool,
+        f: MockBody,
     ) -> Vec<String> {
         let calls = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = calls.clone();
@@ -862,12 +898,14 @@ mod tests {
                     (200, "{}".to_string())
                 } else if url.contains("/releases") {
                     let body = if stable_after_publish && published {
-                        r#"[{"id":5,"tag_name":"v1.1.0","draft":true,"prerelease":false,"created_at":"2026-12-02T01:00:00Z","target_commitish":"main"}]"#.to_string()
+                        r#"[{"id":5,"tag_name":"v1.1.0","draft":true,"prerelease":false,"created_at":"2026-12-02T01:00:00Z","target_commitish":"0123456789abcdef0123456789abcdef01234567"}]"#.to_string()
                     } else {
-                        RELEASES.to_string()
+                        releases.clone()
                     };
                     (200, body)
-                } else if url.contains("/tags/v1.1.0-rc.1") || url.contains("/branches/main") {
+                } else if (rc_tagged && url.contains("/tags/v1.1.0-rc.1"))
+                    || url.contains("/branches/main")
+                {
                     (
                         200,
                         r#"{"commit":{"id":"0123456789abcdef0123456789abcdef01234567"}}"#
@@ -912,6 +950,26 @@ mod tests {
                 assert_eq!(out.releases[0].channel, ReleaseKind::Rc);
             })
         });
+    }
+
+    #[test]
+    fn branch_target_draft_is_not_reported_at_head_and_is_not_published() {
+        let mut releases = vec![rel(1, "v1.1.0-rc.1", true, true, "2026-12-02T00:00:00Z")];
+        releases[0].target_commitish = Some(MAIN.into());
+        let got = decide(&releases);
+        assert_eq!(got[0].action, PublishAction::Skip);
+        assert!(got[0].reason.as_deref().unwrap().contains("commit SHA"));
+        run_mock_with(
+            RELEASES.replace(SHA, MAIN),
+            false,
+            false,
+            Box::new(|cfg| {
+                Box::pin(async move {
+                    let out = list_pending(&cfg, "o", Some("r")).await.unwrap();
+                    assert_eq!(out.releases[0].at_main_head, None);
+                })
+            }),
+        );
     }
 
     #[test]
@@ -991,14 +1049,20 @@ mod tests {
 
     #[test]
     fn stable_draft_on_the_rc_commit_is_accepted() {
-        let releases = [rel(1, "v1.1.0-rc.2", false, true, PUBLISHED_RC)];
+        let releases = [
+            rel(1, "v1.1.0-rc.2", false, true, PUBLISHED_RC),
+            rel(5, "v1.1.0", true, false, PUBLISHED_RC),
+        ];
         let got = vet_stable(&releases, &[(stable(5), Some("abc".into()))], "abc");
         assert_eq!(got.unwrap().unwrap().release_id, 5);
     }
 
     #[test]
     fn stale_stable_candidate_is_skipped() {
-        let releases = [rel(2, "v1.2.0", false, false, PUBLISHED_RC)];
+        let releases = [
+            rel(2, "v1.2.0", false, false, PUBLISHED_RC),
+            rel(5, "v1.1.0", true, false, PUBLISHED_RC),
+        ];
         let got = vet_stable(&releases, &[(stable(5), Some("abc".into()))], "abc");
         assert!(got.unwrap_err().contains("stale"));
     }
