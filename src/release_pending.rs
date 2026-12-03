@@ -320,12 +320,24 @@ pub fn select_publish(
         }
         drafts.sort_by(|a, b| b.0.cmp(&a.0));
         let published = newest_published(releases, kind);
+        // An rc is obsolete once a stable at or above its release version exists.
+        let stable = match kind {
+            ReleaseKind::Rc => newest_published(releases, ReleaseKind::Stable),
+            ReleaseKind::Stable => None,
+        };
         for (i, (v, p)) in drafts.into_iter().enumerate() {
+            let base = semver::Version::new(v.major, v.minor, v.patch);
             let result = if let Some(at) = published.as_ref().filter(|at| *at >= &v) {
                 PublishResult::new(
                     p,
                     PublishAction::Skip,
                     Some(format!("stale: v{at} of this channel is already published")),
+                )
+            } else if let Some(at) = stable.as_ref().filter(|at| *at >= &base) {
+                PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some(format!("stale: stable v{at} is already published")),
                 )
             } else if i > 0 {
                 PublishResult::new(
@@ -632,6 +644,38 @@ mod tests {
         ]);
         assert_eq!(got[0].action, PublishAction::Skip);
         assert!(got[0].reason.as_deref().unwrap().contains("v1.1.0"));
+    }
+
+    #[test]
+    fn rc_after_its_stable_is_published_is_stale() {
+        let got = decide(&[
+            rel(1, "v1.0.0-rc.3", true, true, "2026-12-03T00:00:00Z"),
+            rel(2, "v1.0.0", false, false, "2026-12-02T00:00:00Z"),
+        ]);
+        assert_eq!(got[0].action, PublishAction::Skip);
+        assert_eq!(
+            got[0].reason.as_deref(),
+            Some("stale: stable v1.0.0 is already published")
+        );
+    }
+
+    #[test]
+    fn rc_below_a_higher_published_stable_is_stale() {
+        let got = decide(&[
+            rel(1, "v1.0.0-rc.3", true, true, "2026-12-03T00:00:00Z"),
+            rel(2, "v1.1.0", false, false, "2026-12-02T00:00:00Z"),
+        ]);
+        assert_eq!(got[0].action, PublishAction::Skip);
+        assert!(got[0].reason.as_deref().unwrap().contains("stable v1.1.0"));
+    }
+
+    #[test]
+    fn rc_above_the_published_stable_is_published() {
+        let got = decide(&[
+            rel(1, "v1.1.0-rc.1", true, true, "2026-12-03T00:00:00Z"),
+            rel(2, "v1.0.0", false, false, "2026-12-02T00:00:00Z"),
+        ]);
+        assert_eq!(got[0].action, PublishAction::Publish);
     }
 
     #[test]
