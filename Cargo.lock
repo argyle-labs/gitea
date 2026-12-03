@@ -483,6 +483,7 @@ dependencies = [
  "quote",
  "regex",
  "schemars 1.2.2",
+ "semver",
  "serde",
  "serde_json",
  "syn 2.0.119",

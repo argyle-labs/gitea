@@ -272,8 +272,12 @@ impl PublishResult {
     }
 }
 
-/// Newest published `created_at` per channel among `releases`.
-fn newest_published(releases: &[types::Release], channel: ReleaseKind) -> Option<i64> {
+fn version(tag: &str) -> Option<semver::Version> {
+    semver::Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
+}
+
+/// Highest published version per channel; unparseable tags cannot be ordered and are ignored.
+fn newest_published(releases: &[types::Release], channel: ReleaseKind) -> Option<semver::Version> {
     releases
         .iter()
         .filter(|r| !r.draft.unwrap_or(false))
@@ -283,12 +287,12 @@ fn newest_published(releases: &[types::Release], channel: ReleaseKind) -> Option
                 r.prerelease.unwrap_or(false),
             ) == channel
         })
-        .map(|r| secs(&real_time(r.created_at.as_ref())))
+        .filter_map(|r| version(r.tag_name.as_deref()?))
         .max()
 }
 
-/// Per channel, publish only the newest draft; older drafts and drafts that a
-/// newer published release has already superseded are skipped.
+/// Per channel, publish only the highest-versioned draft; lower drafts, drafts at
+/// or below the newest published version, and unparseable tags are skipped.
 pub fn select_publish(
     releases: &[types::Release],
     pending: &[PendingRelease],
@@ -300,18 +304,28 @@ pub fn select_publish(
         if !channel.includes(kind) {
             continue;
         }
-        let mut drafts: Vec<&PendingRelease> = pending
+        let mut drafts = Vec::new();
+        for p in pending
             .iter()
             .filter(|p| p.channel == kind && tag.is_none_or(|t| p.tag == t))
-            .collect();
-        drafts.sort_by_key(|p| std::cmp::Reverse(secs(&p.created_at)));
+        {
+            match version(&p.tag) {
+                Some(v) => drafts.push((v, p)),
+                None => out.push(PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some(format!("tag {:?} is not a semver version", p.tag)),
+                )),
+            }
+        }
+        drafts.sort_by(|a, b| b.0.cmp(&a.0));
         let published = newest_published(releases, kind);
-        for (i, p) in drafts.into_iter().enumerate() {
-            let result = if published.is_some_and(|at| at > secs(&p.created_at)) {
+        for (i, (v, p)) in drafts.into_iter().enumerate() {
+            let result = if let Some(at) = published.as_ref().filter(|at| *at >= &v) {
                 PublishResult::new(
                     p,
                     PublishAction::Skip,
-                    Some("stale: a newer release of this channel is published".into()),
+                    Some(format!("stale: v{at} of this channel is already published")),
                 )
             } else if i > 0 {
                 PublishResult::new(
@@ -588,6 +602,54 @@ mod tests {
         assert!(by_id(2).reason.as_deref().unwrap().contains("superseded"));
         assert_eq!(by_id(3).action, PublishAction::Skip);
         assert!(by_id(3).reason.as_deref().unwrap().starts_with("stale"));
+    }
+
+    fn decide(releases: &[types::Release]) -> Vec<PublishResult> {
+        select_publish(
+            releases,
+            &pending("o/r", releases),
+            ChannelFilter::Both,
+            None,
+        )
+    }
+
+    #[test]
+    fn redrafted_older_rc_after_newer_published_rc_is_stale() {
+        let got = decide(&[
+            rel(1, "v1.1.0-rc.2", true, true, "2026-12-03T00:00:00Z"),
+            rel(2, "v1.2.0-rc.1", false, true, "2026-12-02T00:00:00Z"),
+        ]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].action, PublishAction::Skip);
+        assert!(got[0].reason.as_deref().unwrap().starts_with("stale"));
+    }
+
+    #[test]
+    fn backport_below_published_stable_is_stale() {
+        let got = decide(&[
+            rel(1, "v1.0.2", true, false, "2026-12-03T00:00:00Z"),
+            rel(2, "v1.1.0", false, false, "2026-12-01T00:00:00Z"),
+        ]);
+        assert_eq!(got[0].action, PublishAction::Skip);
+        assert!(got[0].reason.as_deref().unwrap().contains("v1.1.0"));
+    }
+
+    #[test]
+    fn rc_ordering_is_numeric_and_ignores_created_at() {
+        let got = decide(&[
+            rel(1, "v1.0.0-rc.9", true, true, "2026-12-03T00:00:00Z"),
+            rel(2, "v1.0.0-rc.10", true, true, "2026-11-01T00:00:00Z"),
+        ]);
+        let by_id = |id| got.iter().find(|r| r.release_id == id).unwrap();
+        assert_eq!(by_id(2).action, PublishAction::Publish);
+        assert_eq!(by_id(1).action, PublishAction::Skip);
+    }
+
+    #[test]
+    fn unparseable_tag_is_skipped_with_a_reason() {
+        let got = decide(&[rel(1, "nightly", true, false, "2026-12-03T00:00:00Z")]);
+        assert_eq!(got[0].action, PublishAction::Skip);
+        assert!(got[0].reason.as_deref().unwrap().contains("not a semver"));
     }
 
     #[test]
