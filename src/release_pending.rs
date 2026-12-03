@@ -384,24 +384,108 @@ pub fn stable_tag_for(rc_tag: &str) -> &str {
     rc_tag.split_once("-rc").map_or(rc_tag, |(base, _)| base)
 }
 
-/// Poll until the stable draft `release.yml` makes for `rc` appears.
+fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The commit a release ships: its tag's commit, else its target resolved to a SHA.
+async fn release_commit(
+    cfg: &Config,
+    repo: &str,
+    tag: &str,
+    target: Option<&str>,
+) -> Option<String> {
+    let c = tag_commit(cfg, repo, tag, target).await?;
+    if is_sha(&c) {
+        return Some(c);
+    }
+    let path = format!(
+        "{}/branches/{}",
+        repo_path(repo).ok()?,
+        plugin_toolkit::url::encode(&c)
+    );
+    get_json::<RawBranch>(cfg, &path)
+        .await
+        .ok()
+        .map(|b| b.commit.id)
+}
+
+/// Accept a stable draft only when it is the sole draft with its tag, ships the
+/// rc's commit, and passes `select_publish`; otherwise a leftover draft could ship
+/// code the rc never validated. `Ok(None)` means no candidate yet.
+pub fn vet_stable(
+    releases: &[types::Release],
+    candidates: &[(PendingRelease, Option<String>)],
+    rc_commit: &str,
+) -> std::result::Result<Option<PendingRelease>, String> {
+    let (p, commit) = match candidates {
+        [] => return Ok(None),
+        [one] => one,
+        many => {
+            return Err(format!(
+                "{} drafts are tagged {}; refusing to pick one",
+                many.len(),
+                many[0].0.tag
+            ));
+        }
+    };
+    if commit.as_deref() != Some(rc_commit) {
+        return Err(format!(
+            "stable draft {} targets {}, not the rc's commit {rc_commit}",
+            p.tag,
+            commit.as_deref().unwrap_or("an unknown commit")
+        ));
+    }
+    let verdict = select_publish(
+        releases,
+        std::slice::from_ref(p),
+        ChannelFilter::Stable,
+        Some(&p.tag),
+    );
+    match verdict.first() {
+        Some(r) if r.action == PublishAction::Publish => Ok(Some(p.clone())),
+        r => Err(format!(
+            "stable draft {} skipped: {}",
+            p.tag,
+            r.and_then(|r| r.reason.clone()).unwrap_or_default()
+        )),
+    }
+}
+
+/// Poll until the stable draft `release.yml` makes for `rc` appears; `Err` carries
+/// the note explaining why nothing is published.
 async fn await_stable(
     cfg: &Config,
     rc: &PublishResult,
     deadline: Instant,
     poll: Duration,
-) -> Result<Option<PendingRelease>> {
+) -> Result<std::result::Result<PendingRelease, String>> {
     let want = stable_tag_for(&rc.tag);
+    let Some(rc_commit) = release_commit(cfg, &rc.repo, &rc.tag, None).await else {
+        return Ok(Err(format!("cannot resolve the commit of {}", rc.tag)));
+    };
     loop {
-        let (_, pending) = repo_pending(cfg, &rc.repo).await?;
-        if let Some(p) = pending
-            .into_iter()
-            .find(|p| p.channel == ReleaseKind::Stable && p.tag == want)
-        {
-            return Ok(Some(p));
+        let releases = all_releases(cfg, &rc.repo).await?;
+        let mut candidates = Vec::new();
+        for r in &releases {
+            if let Some(p) = pending_of(&rc.repo, r)
+                .filter(|p| p.channel == ReleaseKind::Stable && p.tag == want)
+            {
+                let commit =
+                    release_commit(cfg, &rc.repo, &p.tag, r.target_commitish.as_deref()).await;
+                candidates.push((p, commit));
+            }
+        }
+        match vet_stable(&releases, &candidates, &rc_commit) {
+            Ok(Some(p)) => return Ok(Ok(p)),
+            Err(note) => return Ok(Err(note)),
+            Ok(None) => {}
         }
         if Instant::now() + poll > deadline {
-            return Ok(None);
+            return Ok(Err(format!(
+                "no stable draft for {} before the wait ran out",
+                rc.tag
+            )));
         }
         plugin_toolkit::time::sleep(poll).await;
     }
@@ -515,7 +599,7 @@ pub async fn publish_pending(
             continue;
         }
         match await_stable(cfg, r, deadline, poll).await {
-            Ok(Some(p)) => {
+            Ok(Ok(p)) => {
                 let mut f = PublishResult::new(
                     &p,
                     PublishAction::Publish,
@@ -524,10 +608,7 @@ pub async fn publish_pending(
                 apply(cfg, &mut f).await;
                 followups.push(f);
             }
-            Ok(None) => notes.push(format!(
-                "{}: no stable draft for {} before the wait ran out",
-                r.repo, r.tag
-            )),
+            Ok(Err(note)) => notes.push(format!("{}: {note}", r.repo)),
             Err(e) => notes.push(format!("{}: waiting for the stable draft: {e:#}", r.repo)),
         }
     }
@@ -786,8 +867,12 @@ mod tests {
                         RELEASES.to_string()
                     };
                     (200, body)
-                } else if url.contains("/branches/main") {
-                    (200, r#"{"commit":{"id":"abc"}}"#.to_string())
+                } else if url.contains("/tags/v1.1.0-rc.1") || url.contains("/branches/main") {
+                    (
+                        200,
+                        r#"{"commit":{"id":"0123456789abcdef0123456789abcdef01234567"}}"#
+                            .to_string(),
+                    )
                 } else {
                     (404, "{}".to_string())
                 };
@@ -877,5 +962,44 @@ mod tests {
                 .iter()
                 .any(|c| c == "PATCH https://rel.test/api/v1/repos/o/r/releases/5")
         );
+    }
+
+    fn stable(id: i64) -> PendingRelease {
+        pending(
+            "o/r",
+            &[rel(id, "v1.1.0", true, false, "2026-12-02T00:00:00Z")],
+        )
+        .remove(0)
+    }
+
+    const PUBLISHED_RC: &str = "2026-12-01T00:00:00Z";
+
+    #[test]
+    fn leftover_stable_draft_on_another_commit_is_refused() {
+        let releases = [rel(1, "v1.1.0-rc.2", false, true, PUBLISHED_RC)];
+        let got = vet_stable(&releases, &[(stable(5), Some("old".into()))], "abc");
+        assert!(got.unwrap_err().contains("not the rc's commit"));
+    }
+
+    #[test]
+    fn two_drafts_with_the_wanted_tag_are_refused() {
+        let releases = [rel(1, "v1.1.0-rc.2", false, true, PUBLISHED_RC)];
+        let c = Some("abc".to_string());
+        let got = vet_stable(&releases, &[(stable(5), c.clone()), (stable(6), c)], "abc");
+        assert!(got.unwrap_err().contains("2 drafts"));
+    }
+
+    #[test]
+    fn stable_draft_on_the_rc_commit_is_accepted() {
+        let releases = [rel(1, "v1.1.0-rc.2", false, true, PUBLISHED_RC)];
+        let got = vet_stable(&releases, &[(stable(5), Some("abc".into()))], "abc");
+        assert_eq!(got.unwrap().unwrap().release_id, 5);
+    }
+
+    #[test]
+    fn stale_stable_candidate_is_skipped() {
+        let releases = [rel(2, "v1.2.0", false, false, PUBLISHED_RC)];
+        let got = vet_stable(&releases, &[(stable(5), Some("abc".into()))], "abc");
+        assert!(got.unwrap_err().contains("stale"));
     }
 }
