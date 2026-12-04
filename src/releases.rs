@@ -28,16 +28,16 @@ fn encode(s: &str) -> String {
     plugin_toolkit::url::encode(s)
 }
 
-fn repo_path(full: &str) -> Result<String> {
+pub(crate) fn repo_path(full: &str) -> Result<String> {
     let (o, r) = split_repo(full)?;
     Ok(format!("/repos/{}/{}", encode(o), encode(r)))
 }
 
-fn real_time(t: Option<&Timestamp>) -> Option<Timestamp> {
+pub(crate) fn real_time(t: Option<&Timestamp>) -> Option<Timestamp> {
     t.filter(|t| t.unix_seconds() > 0).cloned()
 }
 
-async fn get_text(cfg: &Config, path: &str) -> Result<(String, Option<i64>)> {
+pub(crate) async fn get_text(cfg: &Config, path: &str) -> Result<(String, Option<i64>)> {
     let url = format!("{}{path}", cfg.base_url.trim_end_matches('/'));
     let resp = runner_api::verified_client(cfg)?
         .get(url)
@@ -58,7 +58,7 @@ async fn get_text(cfg: &Config, path: &str) -> Result<(String, Option<i64>)> {
     Ok((body, total))
 }
 
-async fn get_json<T: DeserializeOwned>(cfg: &Config, path: &str) -> Result<T> {
+pub(crate) async fn get_json<T: DeserializeOwned>(cfg: &Config, path: &str) -> Result<T> {
     let (body, _) = get_text(cfg, path).await?;
     plugin_toolkit::serde_json::from_str(&body).map_err(|e| anyhow!("GET {path}: {e}"))
 }
@@ -68,7 +68,7 @@ fn with_page(path: &str, page: u32) -> String {
     format!("{path}{sep}limit={PAGE}&page={page}")
 }
 
-async fn get_pages<T: DeserializeOwned>(
+pub(crate) async fn get_pages<T: DeserializeOwned>(
     cfg: &Config,
     path: &str,
     items: impl Fn(&str) -> Result<Vec<T>>,
@@ -89,11 +89,11 @@ async fn get_pages<T: DeserializeOwned>(
     Ok(out)
 }
 
-fn json_array<T: DeserializeOwned>(body: &str) -> Result<Vec<T>> {
+pub(crate) fn json_array<T: DeserializeOwned>(body: &str) -> Result<Vec<T>> {
     Ok(plugin_toolkit::serde_json::from_str(body)?)
 }
 
-async fn bounded<T, F, Fut>(items: Vec<T>, f: F) -> Vec<Fut::Output>
+pub(crate) async fn bounded<T, F, Fut>(items: Vec<T>, f: F) -> Vec<Fut::Output>
 where
     F: Fn(T) -> Fut,
     Fut: Future,
