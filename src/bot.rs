@@ -833,7 +833,7 @@ async fn ensure_team(
     verb = "bot.create",
     role = "admin",
     execute_gated = false,
-    description = "Create a Gitea bot user, optionally adding it to an org team with the given units."
+    description = "Ensure a non-admin Gitea bot user exists and, with org and team, is a member of that team, creating it with the given units or updating units on an orca-managed team. Refuses the Owners team."
 )]
 pub async fn gitea_bot_create(args: BotCreateArgs, ctx: &ToolCtx) -> Result<BotCreateOutput> {
     const TOOL: &str = "gitea.bot.create";
@@ -949,7 +949,7 @@ pub struct TokenCreateOutput {
     verb = "token.create",
     role = "admin",
     execute_gated = false,
-    description = "Mint a scoped access token for a Gitea user and store it only in orca secrets; with rotate, replace and revoke the previous one."
+    description = "Mint a scoped access token for a Gitea bot user and store it only in orca secrets; keeps an existing token unless rotate is set, which replaces it and revokes the previous one."
 )]
 pub async fn gitea_token_create(args: TokenCreateArgs, ctx: &ToolCtx) -> Result<TokenCreateOutput> {
     const TOOL: &str = "gitea.token.create";

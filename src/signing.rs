@@ -1391,7 +1391,7 @@ pub fn signing_actions(config: &std::collections::BTreeMap<String, String>) -> V
     domain = "gitea",
     verb = "signing.status",
     role = "admin",
-    description = "Is a signing key configured and served, and which actions sign."
+    description = "Whether a signing key is configured and served, and which actions sign."
 )]
 pub async fn gitea_signing_status(args: SigningStatusArgs, ctx: &ToolCtx) -> Result<SigningStatus> {
     require_admin("gitea.signing.status", ctx)?;
