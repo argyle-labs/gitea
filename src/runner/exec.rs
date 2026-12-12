@@ -1081,7 +1081,7 @@ mod tests {
                 Ok(plugin_toolkit::serde_json::json!({
                     "status": status,
                     "headers": [],
-                    "body": body.as_bytes().to_vec(),
+                    "body": plugin_toolkit::base64::base64_encode(body.as_bytes()),
                 })
                 .to_string())
             }),

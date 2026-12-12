@@ -28,8 +28,6 @@ pub struct GiteaBackupResult {
     pub archive: String,
 }
 
-/// Produce an app-consistent `gitea dump` archive. Always fails until the
-/// pieces in [`BACKUP_MISSING`] exist. `role = "admin"`.
 #[orca_tool(
     domain = "gitea",
     verb = "backup",
@@ -37,7 +35,8 @@ pub struct GiteaBackupResult {
     role = "admin",
     // Ungated so a dry run errors instead of previewing a run that cannot
     // happen. Re-enable the gate once the body is implemented.
-    execute_gated = false
+    execute_gated = false,
+    description = "Produce an app-consistent `gitea dump` archive. Always fails until the backup pieces are implemented."
 )]
 pub async fn gitea_backup(args: GiteaBackupArgs, _ctx: &ToolCtx) -> Result<GiteaBackupResult> {
     bail!(
@@ -62,8 +61,6 @@ pub struct GiteaRestoreResult {
     pub archive: String,
 }
 
-/// Restore a `gitea dump` archive into the endpoint's instance. Always fails
-/// until the pieces in [`RESTORE_MISSING`] exist. `role = "admin"`.
 #[orca_tool(
     domain = "gitea",
     verb = "restore",
@@ -71,7 +68,8 @@ pub struct GiteaRestoreResult {
     role = "admin",
     // Ungated so a dry run errors instead of previewing a run that cannot
     // happen. Re-enable the gate once the body is implemented.
-    execute_gated = false
+    execute_gated = false,
+    description = "Restore a `gitea dump` archive into the endpoint's instance. Always fails until the restore pieces are implemented."
 )]
 pub async fn gitea_restore(args: GiteaRestoreArgs, _ctx: &ToolCtx) -> Result<GiteaRestoreResult> {
     bail!(

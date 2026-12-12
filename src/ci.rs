@@ -412,9 +412,12 @@ pub fn ci_status(
     }
 }
 
-/// Instance-wide CI state: runners, queued/blocked/running jobs, jobs that
-/// look stuck and why, and the most recent workflow runs.
-#[orca_tool(domain = "gitea", verb = "ci.status", role = "admin")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "ci.status",
+    role = "admin",
+    description = "Instance-wide CI state: runners, queued/blocked/running jobs, jobs that look stuck and why, and the most recent workflow runs."
+)]
 pub async fn gitea_ci_status(args: CiStatusArgs, _ctx: &ToolCtx) -> Result<CiStatusOutput> {
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let runners = runner_api::list_runners(&cfg).await;
@@ -806,8 +809,12 @@ pub struct PrListOutput {
     pub prs: Vec<PrView>,
 }
 
-/// Open pull requests with the CI state of each head commit.
-#[orca_tool(domain = "gitea", verb = "pr.list", role = "admin")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "pr.list",
+    role = "admin",
+    description = "Open pull requests with the CI state of each head commit."
+)]
 pub async fn gitea_pr_list(args: PrListArgs, _ctx: &ToolCtx) -> Result<PrListOutput> {
     if args.repo.is_some() && args.owner.is_some() {
         bail!("give --repo or --owner, not both");
@@ -1092,7 +1099,7 @@ mod tests {
                 Ok(plugin_toolkit::serde_json::json!({
                     "status": status,
                     "headers": headers,
-                    "body": body.into_bytes(),
+                    "body": plugin_toolkit::base64::base64_encode(body.as_bytes()),
                 })
                 .to_string())
             }),

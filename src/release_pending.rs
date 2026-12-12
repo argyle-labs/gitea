@@ -223,9 +223,12 @@ pub async fn list_pending(cfg: &Config, org: &str, repo: Option<&str>) -> Result
     Ok(PendingOutput { releases, notes })
 }
 
-/// Draft releases awaiting publication, with their channel and whether they
-/// would tag main's head.
-#[orca_tool(domain = "gitea", verb = "release.pending", role = "read")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "release.pending",
+    role = "read",
+    description = "Draft releases awaiting publication, with their channel and whether they would tag main's head."
+)]
 pub async fn gitea_release_pending(args: PendingArgs, _ctx: &ToolCtx) -> Result<PendingOutput> {
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     list_pending(
@@ -637,15 +640,14 @@ pub async fn publish_pending(
     })
 }
 
-/// Publish pending draft releases: per repo, the newest non-stale draft of each
-/// selected channel.
 // TODO(mfa): declare the fresh-MFA requirement here once core supports it.
 #[orca_tool(
     domain = "gitea",
     verb = "release.publish",
     data_mutation = true,
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Publish pending draft releases: per repo, the newest non-stale draft of each selected channel."
 )]
 pub async fn gitea_release_publish(args: PublishArgs, ctx: &ToolCtx) -> Result<PublishOutput> {
     const TOOL: &str = "gitea.release.publish";
@@ -914,7 +916,7 @@ mod tests {
                 } else {
                     (404, "{}".to_string())
                 };
-                Ok(json!({"status": status, "headers": [], "body": body.into_bytes()}).to_string())
+                Ok(json!({"status": status, "headers": [], "body": plugin_toolkit::base64::base64_encode(body.as_bytes())}).to_string())
             }),
             || {
                 tokio::runtime::Builder::new_current_thread()

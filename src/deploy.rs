@@ -210,8 +210,6 @@ pub struct GiteaDeployArgs {
     pub version: String,
 }
 
-/// Deploy Gitea onto the chosen substrate. Always fails until the pieces in
-/// [`LXC_MISSING`] / [`DOCKER_MISSING`] exist. `role = "admin"`.
 #[orca_tool(
     domain = "gitea",
     verb = "deploy",
@@ -219,7 +217,8 @@ pub struct GiteaDeployArgs {
     role = "admin",
     // Ungated so a dry run errors instead of previewing a run that cannot
     // happen. Re-enable the gate once a provider is implemented.
-    execute_gated = false
+    execute_gated = false,
+    description = "Deploy Gitea onto the chosen substrate. Always fails until an LXC or Docker provider is implemented."
 )]
 pub async fn gitea_deploy(args: GiteaDeployArgs, _ctx: &ToolCtx) -> Result<DeployOutcome> {
     let substrate: Substrate = args.substrate.parse()?;
