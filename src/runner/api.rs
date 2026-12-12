@@ -304,7 +304,7 @@ mod tests {
     fn credential_calls_ignore_the_insecure_flag() {
         let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let cap = captured.clone();
-        let reply = plugin_toolkit::serde_json::json!({"status": 200, "headers": [], "body": b"{\"token\":\"t\"}".to_vec()}).to_string();
+        let reply = plugin_toolkit::serde_json::json!({"status": 200, "headers": [], "body": plugin_toolkit::base64::base64_encode(b"{\"token\":\"t\"}")}).to_string();
         plugin_toolkit::capsink::with_cap_sink(
             Box::new(move |_c: &str, json: &str| {
                 cap.lock().unwrap().push(json.to_string());
@@ -337,7 +337,7 @@ mod tests {
     fn starvation_reads_the_runner_queue_not_blocked_jobs() {
         let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let cap = captured.clone();
-        let reply = plugin_toolkit::serde_json::json!({"status": 200, "headers": [], "body": b"{\"jobs\":[],\"total_count\":0}".to_vec()}).to_string();
+        let reply = plugin_toolkit::serde_json::json!({"status": 200, "headers": [], "body": plugin_toolkit::base64::base64_encode(b"{\"jobs\":[],\"total_count\":0}")}).to_string();
         plugin_toolkit::capsink::with_cap_sink(
             Box::new(move |_c: &str, json: &str| {
                 cap.lock().unwrap().push(json.to_string());
@@ -378,7 +378,7 @@ mod tests {
                     vec![job_json(999, "2999-01-01T00:00:00Z")]
                 };
                 let body = plugin_toolkit::serde_json::json!({"jobs": jobs, "total_count": RUNNING_PAGE + 1}).to_string();
-                Ok(plugin_toolkit::serde_json::json!({"status": 200, "headers": [], "body": body.into_bytes()}).to_string())
+                Ok(plugin_toolkit::serde_json::json!({"status": 200, "headers": [], "body": plugin_toolkit::base64::base64_encode(body.as_bytes())}).to_string())
             }),
             || {
                 let rt = tokio::runtime::Builder::new_current_thread()

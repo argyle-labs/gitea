@@ -275,8 +275,12 @@ pub struct ReleaseListOutput {
     pub notes: Vec<String>,
 }
 
-/// Draft and unpublished releases across an organization.
-#[orca_tool(domain = "gitea", verb = "release.list", role = "read")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "release.list",
+    role = "read",
+    description = "Draft and unpublished releases across an organization."
+)]
 pub async fn gitea_release_list(
     args: ReleaseListArgs,
     _ctx: &ToolCtx,
@@ -608,8 +612,12 @@ pub struct ReleaseRunsOutput {
     pub runs: Vec<ReleaseRun>,
 }
 
-/// Recent release.yml and release-draft.yml runs across an organization.
-#[orca_tool(domain = "gitea", verb = "release.runs", role = "read")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "release.runs",
+    role = "read",
+    description = "Recent release.yml and release-draft.yml runs across an organization."
+)]
 pub async fn gitea_release_runs(
     args: ReleaseRunsArgs,
     _ctx: &ToolCtx,
@@ -868,8 +876,12 @@ pub struct RunnerFleetOutput {
     pub notes: Vec<String>,
 }
 
-/// Instance, org and repo runners as Gitea sees them, with unhealthy ones flagged.
-#[orca_tool(domain = "gitea", verb = "runner.fleet", role = "read")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "runner.fleet",
+    role = "read",
+    description = "Instance, org and repo runners as Gitea sees them, with unhealthy ones flagged."
+)]
 pub async fn gitea_runner_fleet(
     args: RunnerFleetArgs,
     _ctx: &ToolCtx,
@@ -1160,7 +1172,7 @@ mod tests {
                 Ok(plugin_toolkit::serde_json::json!({
                     "status": status,
                     "headers": headers,
-                    "body": body.into_bytes(),
+                    "body": plugin_toolkit::base64::base64_encode(body.as_bytes()),
                 })
                 .to_string())
             }),

@@ -860,13 +860,12 @@ fn read_ini(path: &str) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("read {path}"))
 }
 
-/// Point app.ini at the key `gitea.signing.key` provisioned and make Gitea
-/// sign initial commits, web edits, wiki edits and merges. Restarts Gitea.
 #[orca_tool(
     domain = "gitea",
     verb = "signing",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Point app.ini at the key `gitea.signing.key` provisioned and make Gitea sign initial commits, web edits, wiki edits and merges. Restarts Gitea."
 )]
 pub async fn gitea_signing(args: SigningArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing";
@@ -1171,13 +1170,12 @@ pub struct SigningKeyArgs {
     pub dry_run: bool,
 }
 
-/// Provision the Gitea signing key on this host and in orca secrets. Never
-/// touches app.ini or restarts Gitea; run `gitea.signing` afterwards.
 #[orca_tool(
     domain = "gitea",
     verb = "signing.key",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Provision the Gitea signing key on this host and in orca secrets. Never touches app.ini or restarts Gitea; run `gitea.signing` afterwards."
 )]
 pub async fn gitea_signing_key(args: SigningKeyArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing.key";
@@ -1277,12 +1275,12 @@ pub struct UpdateStyleOutput {
     pub unreached: Vec<String>,
 }
 
-/// Set every repo's default "update PR branch" style. Never restarts Gitea.
 #[orca_tool(
     domain = "gitea",
     verb = "update_style",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Set every repo's default \"update PR branch\" style. Never restarts Gitea."
 )]
 pub async fn gitea_update_style(args: UpdateStyleArgs, ctx: &ToolCtx) -> Result<UpdateStyleOutput> {
     const TOOL: &str = "gitea.update_style";
@@ -1389,8 +1387,12 @@ pub fn signing_actions(config: &std::collections::BTreeMap<String, String>) -> V
         .collect()
 }
 
-/// Is a signing key configured and served, and which actions sign.
-#[orca_tool(domain = "gitea", verb = "signing.status", role = "admin")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "signing.status",
+    role = "admin",
+    description = "Is a signing key configured and served, and which actions sign."
+)]
 pub async fn gitea_signing_status(args: SigningStatusArgs, ctx: &ToolCtx) -> Result<SigningStatus> {
     require_admin("gitea.signing.status", ctx)?;
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;

@@ -373,13 +373,12 @@ pub struct StorageDetailArgs {
     pub org: Option<String>,
 }
 
-/// Actions artifact count and bytes per repo, disk usage of the host running
-/// Gitea, watermark pressure and the artifact retention check.
 #[orca_tool(
     domain = "gitea",
     verb = "storage.detail",
     role = "admin",
-    tool_calls = ["system.health"]
+    tool_calls = ["system.health"],
+    description = "Actions artifact count and bytes per repo, disk usage of the host running Gitea, watermark pressure and the artifact retention check."
 )]
 pub async fn gitea_storage_detail(args: StorageDetailArgs, ctx: &ToolCtx) -> Result<StorageReport> {
     authorize_execute("gitea.storage.detail", ctx.caller().as_ref())?;
@@ -420,14 +419,13 @@ fn default_older_than_hours() -> u32 {
     24
 }
 
-/// Delete Actions artifacts older than N hours, optionally by name pattern and
-/// org, then start `cleanup_actions` to free their storage.
 #[orca_tool(
     domain = "gitea",
     verb = "actions.artifacts.delete",
     data_mutation = true,
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Delete Actions artifacts older than N hours, optionally by name pattern and org, then start `cleanup_actions` to free their storage."
 )]
 pub async fn gitea_actions_artifacts_delete(
     args: ArtifactDeleteArgs,
@@ -550,14 +548,13 @@ pub struct CronExecOutput {
     pub started: bool,
 }
 
-/// Start a Gitea admin cron task now (`POST /admin/cron/{task}`). Needs a token
-/// with the write:admin scope.
 #[orca_tool(
     domain = "gitea",
     verb = "admin.cron.exec",
     data_mutation = true,
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Start a Gitea admin cron task now (`POST /admin/cron/{task}`). Needs a token with the write:admin scope."
 )]
 pub async fn gitea_admin_cron_exec(args: CronExecArgs, ctx: &ToolCtx) -> Result<CronExecOutput> {
     const TOOL: &str = "gitea.admin.cron.exec";
@@ -683,17 +680,14 @@ async fn remediate(
     })
 }
 
-/// Watermark cleanup: at or above the endpoint's high watermark (default 80%),
-/// delete the oldest Actions artifacts until usage would fall under the low
-/// watermark (default 70%), then start `cleanup_actions`. Below the high
-/// watermark it does nothing, so it is safe to run from an orca schedule.
 #[orca_tool(
     domain = "gitea",
     verb = "storage.remediate",
     data_mutation = true,
     role = "admin",
     execute_gated = false,
-    tool_calls = ["system.health"]
+    tool_calls = ["system.health"],
+    description = "Watermark cleanup: at or above the endpoint's high watermark (default 80%), delete the oldest Actions artifacts until usage would fall under the low watermark (default 70%), then start `cleanup_actions`. Below the high watermark it does nothing, so it is safe to run from an orca schedule."
 )]
 pub async fn gitea_storage_remediate(
     args: StorageRemediateArgs,

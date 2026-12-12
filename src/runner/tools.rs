@@ -467,8 +467,12 @@ fn join(locals: Vec<LocalInstall>, gitea: &[GiteaRunnerView]) -> Vec<RunnerView>
     out
 }
 
-/// Runners Gitea knows, joined with the installs on this host.
-#[orca_tool(domain = "gitea", verb = "runner.list", role = "read")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "runner.list",
+    role = "read",
+    description = "Runners Gitea knows, joined with the installs on this host."
+)]
 pub async fn gitea_runner_list(args: RunnerListArgs, _ctx: &ToolCtx) -> Result<RunnerListOutput> {
     let host = LocalHost::current()?;
     let mut locals = Vec::new();
@@ -649,9 +653,12 @@ fn config_drifted(on_disk: Option<&str>, rendered: Option<&str>) -> bool {
     rendered.is_some_and(|r| on_disk != Some(r))
 }
 
-/// Classify each runner on this host: service state, Gitea liveness, task
-/// starvation, stalled host jobs, launchd priority, and host-executor capacity.
-#[orca_tool(domain = "gitea", verb = "runner.health", role = "read")]
+#[orca_tool(
+    domain = "gitea",
+    verb = "runner.health",
+    role = "read",
+    description = "Classify each runner on this host: service state, Gitea liveness, task starvation, stalled host jobs, launchd priority, and host-executor capacity."
+)]
 pub async fn gitea_runner_health(
     args: RunnerHealthArgs,
     _ctx: &ToolCtx,
@@ -834,12 +841,12 @@ fn account_still_applied_here(
     ))
 }
 
-/// Install, register and supervise a Gitea Actions runner on this system.
 #[orca_tool(
     domain = "gitea",
     verb = "runner.install",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Install, register and supervise a Gitea Actions runner on this system."
 )]
 pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.install";
@@ -1007,13 +1014,12 @@ pub struct RunnerUninstallArgs {
     pub dry_run: bool,
 }
 
-/// Stop and remove a runner's service, deregister it from Gitea, and delete
-/// its files.
 #[orca_tool(
     domain = "gitea",
     verb = "runner.uninstall",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Stop and remove a runner's service, deregister it from Gitea, and delete its files."
 )]
 pub async fn gitea_runner_uninstall(
     args: RunnerUninstallArgs,
@@ -1135,13 +1141,12 @@ pub fn upgrade_target(
     Ok((version.to_string(), check))
 }
 
-/// Replace a runner's binary with a pinned, checksum-verified release and
-/// restart it.
 #[orca_tool(
     domain = "gitea",
     verb = "runner.upgrade",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Replace a runner's binary with a pinned, checksum-verified release and restart it."
 )]
 pub async fn gitea_runner_upgrade(args: RunnerUpgradeArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.upgrade";
@@ -1227,14 +1232,12 @@ pub struct RunnerHealArgs {
     pub dry_run: bool,
 }
 
-/// Diagnose a runner and fix what can be fixed: restart a crashed or
-/// non-polling runner, re-apply launchd's interactive priority, pin a host
-/// executor to capacity 1, bypass sccache for a stalled host job. Every step names the finding that caused it.
 #[orca_tool(
     domain = "gitea",
     verb = "runner.heal",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Diagnose a runner and fix what can be fixed: restart a crashed or non-polling runner, re-apply launchd's interactive priority, pin a host executor to capacity 1, bypass sccache for a stalled host job. Every step names the finding that caused it."
 )]
 pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.heal";
@@ -1358,16 +1361,12 @@ pub struct RunnerDrainArgs {
     pub dry_run: bool,
 }
 
-/// First half of a host move: disable the runner in Gitea so it takes no new
-/// job, wait for the running one, then stop it so it cannot restart. Its
-/// `.runner` and Gitea record are kept for `gitea.runner.adopt` on the
-/// replacement system. If the wait or the stop fails, the runner is
-/// re-enabled before the error is returned.
 #[orca_tool(
     domain = "gitea",
     verb = "runner.drain",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "First half of a host move: disable the runner in Gitea so it takes no new job, wait for the running one, then stop it so it cannot restart. Its `.runner` and Gitea record are kept for `gitea.runner.adopt` on the replacement system. If the wait or the stop fails, the runner is re-enabled before the error is returned."
 )]
 pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.drain";
@@ -1538,17 +1537,12 @@ pub fn takeover_only_args(args: &RunnerAdoptArgs) -> Vec<&'static str> {
     .collect()
 }
 
-/// Adopt a runner without re-registering it. With `registration`, the second
-/// half of a host move: give a runner installed here the drained source's
-/// registration, start it, verify Gitea shows that id online, then delete
-/// stale records. Without it, take over a hand-placed install on this system:
-/// install a pinned binary and managed config and service, move its `.runner`
-/// in, retire the hand-placed service, and verify the same Gitea id online.
 #[orca_tool(
     domain = "gitea",
     verb = "runner.adopt",
     role = "admin",
-    execute_gated = false
+    execute_gated = false,
+    description = "Adopt a runner without re-registering it. With `registration`, the second half of a host move: give a runner installed here the drained source's registration, start it, verify Gitea shows that id online, then delete stale records. Without it, take over a hand-placed install on this system: install a pinned binary and managed config and service, move its `.runner` in, retire the hand-placed service, and verify the same Gitea id online."
 )]
 pub async fn gitea_runner_adopt(args: RunnerAdoptArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.adopt";

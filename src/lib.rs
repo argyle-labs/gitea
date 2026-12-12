@@ -135,7 +135,7 @@ mod tests {
         let reply = serde_json::json!({
             "status": 200,
             "headers": [],
-            "body": Vec::<u8>::from(b"ok".as_slice()),
+            "body": plugin_toolkit::base64::base64_encode(b"ok"),
         })
         .to_string();
 
