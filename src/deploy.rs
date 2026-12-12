@@ -210,9 +210,9 @@ pub struct GiteaDeployArgs {
     pub version: String,
 }
 
-/// Deploy Gitea onto the chosen substrate. Always fails until the pieces in
-/// [`LXC_MISSING`] / [`DOCKER_MISSING`] exist. `role = "admin"`.
 #[orca_tool(
+    id = "01a267c6-d0ba-71d1-b500-141fd8d2baa5",
+    description = "Deploy Gitea onto the chosen substrate. Always fails until the pieces in [`LXC_MISSING`] / [`DOCKER_MISSING`] exist. `role = \"admin\"`.",
     domain = "gitea",
     verb = "deploy",
     data_mutation = true,

@@ -390,9 +390,9 @@ pub(crate) async fn run_cron(
     )
 }
 
-/// Delete Actions artifacts older than `keep_days` on every repo, then start
-/// Gitea's `cleanup_actions` task to free their storage.
 #[orca_tool(
+    id = "01a267c6-d0bd-7ae9-97fe-39b5e4868ed0",
+    description = "Delete Actions artifacts older than `keep_days` on every repo, then start Gitea's `cleanup_actions` task to free their storage.",
     domain = "gitea",
     verb = "actions.artifacts.prune",
     data_mutation = true,

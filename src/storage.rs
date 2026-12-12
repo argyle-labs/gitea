@@ -373,9 +373,9 @@ pub struct StorageDetailArgs {
     pub org: Option<String>,
 }
 
-/// Actions artifact count and bytes per repo, disk usage of the host running
-/// Gitea, watermark pressure and the artifact retention check.
 #[orca_tool(
+    id = "01a267c6-d0be-77ef-a301-dbafb313076f",
+    description = "Actions artifact count and bytes per repo, disk usage of the host running Gitea, watermark pressure and the artifact retention check.",
     domain = "gitea",
     verb = "storage.detail",
     role = "admin",
@@ -420,9 +420,9 @@ fn default_older_than_hours() -> u32 {
     24
 }
 
-/// Delete Actions artifacts older than N hours, optionally by name pattern and
-/// org, then start `cleanup_actions` to free their storage.
 #[orca_tool(
+    id = "01a267c6-d0be-70ba-914c-8a133e47143b",
+    description = "Delete Actions artifacts older than N hours, optionally by name pattern and org, then start `cleanup_actions` to free their storage.",
     domain = "gitea",
     verb = "actions.artifacts.delete",
     data_mutation = true,
@@ -550,9 +550,9 @@ pub struct CronExecOutput {
     pub started: bool,
 }
 
-/// Start a Gitea admin cron task now (`POST /admin/cron/{task}`). Needs a token
-/// with the write:admin scope.
 #[orca_tool(
+    id = "01a267c6-d0be-759b-b37d-458b7c2d384f",
+    description = "Start a Gitea admin cron task now (`POST /admin/cron/{task}`). Needs a token with the write:admin scope.",
     domain = "gitea",
     verb = "admin.cron.exec",
     data_mutation = true,
@@ -683,11 +683,9 @@ async fn remediate(
     })
 }
 
-/// Watermark cleanup: at or above the endpoint's high watermark (default 80%),
-/// delete the oldest Actions artifacts until usage would fall under the low
-/// watermark (default 70%), then start `cleanup_actions`. Below the high
-/// watermark it does nothing, so it is safe to run from an orca schedule.
 #[orca_tool(
+    id = "01a267c6-d0be-75b6-a3a5-c3d396d48b9d",
+    description = "Watermark cleanup: at or above the endpoint's high watermark (default 80%), delete the oldest Actions artifacts until usage would fall under the low watermark (default 70%), then start `cleanup_actions`. Below the high watermark it does nothing, so it is safe to run from an orca schedule.",
     domain = "gitea",
     verb = "storage.remediate",
     data_mutation = true,

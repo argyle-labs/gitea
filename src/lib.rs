@@ -132,12 +132,12 @@ mod tests {
         // JSON the shim routes through the sink and assert the header is present.
         let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let cap = captured.clone();
-        let reply = serde_json::json!({
-            "status": 200,
-            "headers": [],
-            "body": Vec::<u8>::from(b"ok".as_slice()),
+        let reply = plugin_toolkit::serde_json::to_string(&plugin_toolkit::abi::HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: Vec::<u8>::from(b"ok".as_slice()),
         })
-        .to_string();
+        .unwrap();
 
         plugin_toolkit::capsink::with_cap_sink(
             Box::new(move |c: &str, json: &str| {

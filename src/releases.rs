@@ -275,8 +275,13 @@ pub struct ReleaseListOutput {
     pub notes: Vec<String>,
 }
 
-/// Draft and unpublished releases across an organization.
-#[orca_tool(domain = "gitea", verb = "release.list", role = "read")]
+#[orca_tool(
+    id = "01a267c6-d0be-7594-9f7c-1c7ed644549a",
+    domain = "gitea",
+    verb = "release.list",
+    role = "read",
+    description = "Draft and unpublished releases across an organization."
+)]
 pub async fn gitea_release_list(
     args: ReleaseListArgs,
     _ctx: &ToolCtx,
@@ -608,8 +613,13 @@ pub struct ReleaseRunsOutput {
     pub runs: Vec<ReleaseRun>,
 }
 
-/// Recent release.yml and release-draft.yml runs across an organization.
-#[orca_tool(domain = "gitea", verb = "release.runs", role = "read")]
+#[orca_tool(
+    id = "01a267c6-d0bf-7a01-bca7-cfabff721503",
+    domain = "gitea",
+    verb = "release.runs",
+    role = "read",
+    description = "Recent release.yml and release-draft.yml runs across an organization."
+)]
 pub async fn gitea_release_runs(
     args: ReleaseRunsArgs,
     _ctx: &ToolCtx,
@@ -868,8 +878,13 @@ pub struct RunnerFleetOutput {
     pub notes: Vec<String>,
 }
 
-/// Instance, org and repo runners as Gitea sees them, with unhealthy ones flagged.
-#[orca_tool(domain = "gitea", verb = "runner.fleet", role = "read")]
+#[orca_tool(
+    id = "01a267c6-d0bf-7dbd-9c33-7c392bf3285d",
+    domain = "gitea",
+    verb = "runner.fleet",
+    role = "read",
+    description = "Instance, org and repo runners as Gitea sees them, with unhealthy ones flagged."
+)]
 pub async fn gitea_runner_fleet(
     args: RunnerFleetArgs,
     _ctx: &ToolCtx,
@@ -1157,12 +1172,17 @@ mod tests {
                 let url = req["url"].as_str().unwrap_or_default().to_string();
                 let (status, headers, body) = route(&url);
                 seen.lock().unwrap().push(url);
-                Ok(plugin_toolkit::serde_json::json!({
-                    "status": status,
-                    "headers": headers,
-                    "body": body.into_bytes(),
-                })
-                .to_string())
+                Ok(
+                    plugin_toolkit::serde_json::to_string(&plugin_toolkit::abi::HttpResponse {
+                        status,
+                        headers: headers
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect(),
+                        body: body.into_bytes(),
+                    })
+                    .unwrap(),
+                )
             }),
             || {
                 tokio::runtime::Builder::new_current_thread()

@@ -412,9 +412,13 @@ pub fn ci_status(
     }
 }
 
-/// Instance-wide CI state: runners, queued/blocked/running jobs, jobs that
-/// look stuck and why, and the most recent workflow runs.
-#[orca_tool(domain = "gitea", verb = "ci.status", role = "admin")]
+#[orca_tool(
+    id = "01a267c6-d0b9-73a5-879d-178774f97397",
+    domain = "gitea",
+    verb = "ci.status",
+    role = "admin",
+    description = "Instance-wide CI state: runners, queued/blocked/running jobs, jobs that look stuck and why, and the most recent workflow runs."
+)]
 pub async fn gitea_ci_status(args: CiStatusArgs, _ctx: &ToolCtx) -> Result<CiStatusOutput> {
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let runners = runner_api::list_runners(&cfg).await;
@@ -806,8 +810,13 @@ pub struct PrListOutput {
     pub prs: Vec<PrView>,
 }
 
-/// Open pull requests with the CI state of each head commit.
-#[orca_tool(domain = "gitea", verb = "pr.list", role = "admin")]
+#[orca_tool(
+    id = "01a267c6-d0b9-7b56-81c0-c8157d03056e",
+    domain = "gitea",
+    verb = "pr.list",
+    role = "admin",
+    description = "Open pull requests with the CI state of each head commit."
+)]
 pub async fn gitea_pr_list(args: PrListArgs, _ctx: &ToolCtx) -> Result<PrListOutput> {
     if args.repo.is_some() && args.owner.is_some() {
         bail!("give --repo or --owner, not both");
@@ -1089,12 +1098,17 @@ mod tests {
                 assert!(req["insecure"] == false, "{json}");
                 let (status, headers, body) = route(&url);
                 seen.lock().unwrap().push(url);
-                Ok(plugin_toolkit::serde_json::json!({
-                    "status": status,
-                    "headers": headers,
-                    "body": body.into_bytes(),
-                })
-                .to_string())
+                Ok(
+                    plugin_toolkit::serde_json::to_string(&plugin_toolkit::abi::HttpResponse {
+                        status,
+                        headers: headers
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                            .collect(),
+                        body: body.into_bytes(),
+                    })
+                    .unwrap(),
+                )
             }),
             || {
                 tokio::runtime::Builder::new_current_thread()

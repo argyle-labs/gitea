@@ -860,9 +860,9 @@ fn read_ini(path: &str) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("read {path}"))
 }
 
-/// Point app.ini at the key `gitea.signing.key` provisioned and make Gitea
-/// sign initial commits, web edits, wiki edits and merges. Restarts Gitea.
 #[orca_tool(
+    id = "01a267c6-d0bb-7ece-ad07-f1740911128c",
+    description = "Point app.ini at the key `gitea.signing.key` provisioned and make Gitea sign initial commits, web edits, wiki edits and merges. Restarts Gitea.",
     domain = "gitea",
     verb = "signing",
     role = "admin",
@@ -1171,9 +1171,9 @@ pub struct SigningKeyArgs {
     pub dry_run: bool,
 }
 
-/// Provision the Gitea signing key on this host and in orca secrets. Never
-/// touches app.ini or restarts Gitea; run `gitea.signing` afterwards.
 #[orca_tool(
+    id = "01a267c6-d0bb-74ba-b604-9e5fc672af61",
+    description = "Provision the Gitea signing key on this host and in orca secrets. Never touches app.ini or restarts Gitea; run `gitea.signing` afterwards.",
     domain = "gitea",
     verb = "signing.key",
     role = "admin",
@@ -1277,8 +1277,9 @@ pub struct UpdateStyleOutput {
     pub unreached: Vec<String>,
 }
 
-/// Set every repo's default "update PR branch" style. Never restarts Gitea.
 #[orca_tool(
+    id = "01a267c6-d0bb-76ea-84f2-d050069c5ef4",
+    description = "Set every repo's default \"update PR branch\" style. Never restarts Gitea.",
     domain = "gitea",
     verb = "update_style",
     role = "admin",
@@ -1389,8 +1390,13 @@ pub fn signing_actions(config: &std::collections::BTreeMap<String, String>) -> V
         .collect()
 }
 
-/// Is a signing key configured and served, and which actions sign.
-#[orca_tool(domain = "gitea", verb = "signing.status", role = "admin")]
+#[orca_tool(
+    id = "01a267c6-d0bb-7f40-beb1-daafb4946d95",
+    domain = "gitea",
+    verb = "signing.status",
+    role = "admin",
+    description = "Is a signing key configured and served, and which actions sign."
+)]
 pub async fn gitea_signing_status(args: SigningStatusArgs, ctx: &ToolCtx) -> Result<SigningStatus> {
     require_admin("gitea.signing.status", ctx)?;
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;

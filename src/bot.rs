@@ -829,8 +829,10 @@ async fn ensure_team(
 }
 
 #[orca_tool(
+    id = "01a267c6-d0bf-7d6f-95cb-34ccc9a59a62",
     domain = "gitea",
     verb = "bot.create",
+    description = "Create a Gitea bot user, optionally adding it to an org team with the given unit permissions.",
     role = "admin",
     execute_gated = false
 )]
@@ -944,8 +946,10 @@ pub struct TokenCreateOutput {
 }
 
 #[orca_tool(
+    id = "01a267c6-d0bf-7a6f-bd61-95b563e156e8",
     domain = "gitea",
     verb = "token.create",
+    description = "Mint a scoped Gitea access token for a user and store it in orca secrets; with rotate, the existing token of that name is revoked.",
     role = "admin",
     execute_gated = false
 )]

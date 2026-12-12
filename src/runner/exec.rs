@@ -1078,12 +1078,14 @@ mod tests {
                 let mut n = count.lock().unwrap();
                 let (status, body) = &replies[(*n).min(replies.len() - 1)];
                 *n += 1;
-                Ok(plugin_toolkit::serde_json::json!({
-                    "status": status,
-                    "headers": [],
-                    "body": body.as_bytes().to_vec(),
-                })
-                .to_string())
+                Ok(
+                    plugin_toolkit::serde_json::to_string(&plugin_toolkit::abi::HttpResponse {
+                        status: *status,
+                        headers: vec![],
+                        body: body.as_bytes().to_vec(),
+                    })
+                    .unwrap(),
+                )
             }),
             || {
                 let rt = tokio::runtime::Builder::new_current_thread()

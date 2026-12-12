@@ -28,9 +28,9 @@ pub struct GiteaBackupResult {
     pub archive: String,
 }
 
-/// Produce an app-consistent `gitea dump` archive. Always fails until the
-/// pieces in [`BACKUP_MISSING`] exist. `role = "admin"`.
 #[orca_tool(
+    id = "01a267c6-d0bc-788f-b07d-ce8d50ba47cd",
+    description = "Produce an app-consistent `gitea dump` archive. Always fails until the pieces in [`BACKUP_MISSING`] exist. `role = \"admin\"`.",
     domain = "gitea",
     verb = "backup",
     data_mutation = true,
@@ -62,9 +62,9 @@ pub struct GiteaRestoreResult {
     pub archive: String,
 }
 
-/// Restore a `gitea dump` archive into the endpoint's instance. Always fails
-/// until the pieces in [`RESTORE_MISSING`] exist. `role = "admin"`.
 #[orca_tool(
+    id = "01a267c6-d0bc-7bc6-97a5-998c6046cbd4",
+    description = "Restore a `gitea dump` archive into the endpoint's instance. Always fails until the pieces in [`RESTORE_MISSING`] exist. `role = \"admin\"`.",
     domain = "gitea",
     verb = "restore",
     data_mutation = true,
