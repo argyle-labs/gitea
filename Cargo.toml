@@ -1,6 +1,7 @@
 [package]
 name = "gitea"
 version = "0.1.0"
+license = "LicenseRef-PolyForm-Strict-1.0.0"
 edition = "2024"
 description = "Gitea plugin for orca — full REST API surface, Actions runner management and CI/PR state; deploy and gitea-dump backup/restore verbs defined but not implemented"
 build = "build.rs"
