@@ -1387,7 +1387,11 @@ mod tests {
                 json!({"endpoint": "e", "username": "b", "token_name": "t", "scopes": ["read:package"], "dry_run": true}),
             ),
         ] {
-            let err = plugin_toolkit::dispatch::dispatch(tool, args, &ctx)
+            let err = plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == tool)
+                .unwrap()
+                .run_json(args, &ctx)
                 .await
                 .unwrap_err()
                 .to_string();

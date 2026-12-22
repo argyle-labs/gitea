@@ -557,7 +557,10 @@ mod tests {
     #[test]
     fn prune_requires_admin_and_defaults_to_one_day_and_execute() {
         assert_eq!(
-            plugin_toolkit::dispatch::required_role("gitea.actions.artifacts.prune"),
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.actions.artifacts.prune")
+                .map(|t| t.required_role()),
             Some("admin")
         );
         let args: ArtifactPruneArgs =
@@ -657,14 +660,14 @@ mod tests {
     #[tokio::test]
     async fn dry_run_without_admin_caller_is_refused() {
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
-        let err = plugin_toolkit::dispatch::dispatch(
-            "gitea.actions.artifacts.prune",
-            json!({"endpoint": "e", "dry_run": true}),
-            &ctx,
-        )
-        .await
-        .unwrap_err()
-        .to_string();
+        let err = plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .find(|t| t.name() == "gitea.actions.artifacts.prune")
+            .unwrap()
+            .run_json(json!({"endpoint": "e", "dry_run": true}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("caller identity"), "{err}");
     }
 }

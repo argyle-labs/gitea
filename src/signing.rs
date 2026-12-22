@@ -1869,42 +1869,45 @@ mod tests {
         std::fs::write(&ini, INI).unwrap();
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
         for dry_run in [false, true] {
-            let err = plugin_toolkit::dispatch::dispatch(
-                "gitea.signing",
-                json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run}),
-                &ctx,
-            )
+            let err = plugin_toolkit::tool_registry::registered_tools()
+.iter()
+.find(|t| t.name() == "gitea.signing")
+.unwrap()
+.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run}), &ctx)
             .await
             .unwrap_err()
             .to_string();
             assert!(err.contains("no caller identity"), "{err}");
-            let err = plugin_toolkit::dispatch::dispatch(
-                "gitea.signing.key",
-                json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run}),
-                &ctx,
-            )
+            let err = plugin_toolkit::tool_registry::registered_tools()
+.iter()
+.find(|t| t.name() == "gitea.signing.key")
+.unwrap()
+.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run}), &ctx)
             .await
             .unwrap_err()
             .to_string();
             assert!(err.contains("no caller identity"), "{err}");
-            let err = plugin_toolkit::dispatch::dispatch(
-                "gitea.update_style",
-                json!({"endpoint": "home", "style": "rebase", "dry_run": dry_run}),
-                &ctx,
-            )
-            .await
-            .unwrap_err()
-            .to_string();
+            let err = plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.update_style")
+                .unwrap()
+                .run_json(
+                    json!({"endpoint": "home", "style": "rebase", "dry_run": dry_run}),
+                    &ctx,
+                )
+                .await
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("no caller identity"), "{err}");
         }
-        let err = plugin_toolkit::dispatch::dispatch(
-            "gitea.signing.status",
-            json!({"endpoint": "home", "app_ini": ini}),
-            &ctx,
-        )
-        .await
-        .unwrap_err()
-        .to_string();
+        let err = plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .find(|t| t.name() == "gitea.signing.status")
+            .unwrap()
+            .run_json(json!({"endpoint": "home", "app_ini": ini}), &ctx)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("no caller identity"), "{err}");
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
         assert!(!dir.join("k").exists());
@@ -1929,19 +1932,31 @@ mod tests {
     #[test]
     fn verbs_have_their_roles() {
         assert_eq!(
-            plugin_toolkit::dispatch::required_role("gitea.signing"),
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.signing")
+                .map(|t| t.required_role()),
             Some("admin")
         );
         assert_eq!(
-            plugin_toolkit::dispatch::required_role("gitea.signing.key"),
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.signing.key")
+                .map(|t| t.required_role()),
             Some("admin")
         );
         assert_eq!(
-            plugin_toolkit::dispatch::required_role("gitea.signing.status"),
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.signing.status")
+                .map(|t| t.required_role()),
             Some("admin")
         );
         assert_eq!(
-            plugin_toolkit::dispatch::required_role("gitea.update_style"),
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.update_style")
+                .map(|t| t.required_role()),
             Some("admin")
         );
     }
