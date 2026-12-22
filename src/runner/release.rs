@@ -232,7 +232,7 @@ pub fn verify(bytes: &[u8], expected: &str) -> Result<()> {
 /// Download and verify an artifact, returning its bytes.
 pub fn download(a: &Artifact) -> Result<Vec<u8>> {
     let resp = Client::new()
-        .send(Request::new("GET", &a.url).timeout_ms(DOWNLOAD_TIMEOUT_MS))
+        .send(&Request::new("GET", &a.url).timeout_ms(DOWNLOAD_TIMEOUT_MS))
         .with_context(|| format!("GET {}", a.url))?;
     if !resp.is_success() {
         bail!("GET {}: HTTP {}", a.url, resp.status);

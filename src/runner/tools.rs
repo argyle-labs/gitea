@@ -2273,7 +2273,11 @@ mod tests {
                 json!({"endpoint": "e", "name": "r1", "registration": "/r", "dry_run": true}),
             ),
         ] {
-            let err = plugin_toolkit::dispatch::dispatch(tool, args, &ctx)
+            let err = plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == tool)
+                .unwrap()
+                .run_json(args, &ctx)
                 .await
                 .unwrap_err()
                 .to_string();
@@ -2289,7 +2293,10 @@ mod tests {
         for verb in ["install", "uninstall", "upgrade", "heal", "drain", "adopt"] {
             let name = format!("gitea.runner.{verb}");
             assert_eq!(
-                plugin_toolkit::dispatch::required_role(&name),
+                plugin_toolkit::tool_registry::registered_tools()
+                    .iter()
+                    .find(|t| t.name() == name)
+                    .map(|t| t.required_role()),
                 Some("admin"),
                 "{name}"
             );
@@ -2298,7 +2305,11 @@ mod tests {
 
     #[test]
     fn read_verbs_have_their_roles_and_mutate_nothing() {
-        let mutations = plugin_toolkit::dispatch::data_mutation_names();
+        let mutations = plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .filter(|t| t.data_mutation())
+            .map(|t| t.name())
+            .collect::<Vec<_>>();
         for (name, role) in [
             ("gitea.runner.list", "read"),
             ("gitea.runner.health", "read"),
@@ -2308,7 +2319,10 @@ mod tests {
             ("gitea.pr.list", "admin"),
         ] {
             assert_eq!(
-                plugin_toolkit::dispatch::required_role(name),
+                plugin_toolkit::tool_registry::registered_tools()
+                    .iter()
+                    .find(|t| t.name() == name)
+                    .map(|t| t.required_role()),
                 Some(role),
                 "{name}"
             );

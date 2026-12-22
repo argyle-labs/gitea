@@ -1113,7 +1113,10 @@ mod tests {
             "gitea.actions.artifacts.delete",
         ] {
             assert_eq!(
-                plugin_toolkit::dispatch::required_role(tool),
+                plugin_toolkit::tool_registry::registered_tools()
+                    .iter()
+                    .find(|t| t.name() == tool)
+                    .map(|t| t.required_role()),
                 Some("admin"),
                 "{tool}"
             );
@@ -1146,7 +1149,11 @@ mod tests {
             ),
             ("gitea.storage.detail", json!({"endpoint": "e"})),
         ] {
-            let err = plugin_toolkit::dispatch::dispatch(tool, args, &ctx)
+            let err = plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == tool)
+                .unwrap()
+                .run_json(args, &ctx)
                 .await
                 .unwrap_err()
                 .to_string();

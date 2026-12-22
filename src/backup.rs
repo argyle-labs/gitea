@@ -84,7 +84,13 @@ mod tests {
 
     async fn dispatch_err(tool: &str, args: plugin_toolkit::serde_json::Value) -> String {
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
-        match plugin_toolkit::dispatch::dispatch(tool, args, &ctx).await {
+        match plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .find(|t| t.name() == tool)
+            .unwrap()
+            .run_json(args, &ctx)
+            .await
+        {
             Ok(out) => panic!("{tool} reported success without doing the work: {out}"),
             Err(e) => e.to_string(),
         }
@@ -117,7 +123,10 @@ mod tests {
     fn backup_and_restore_require_admin() {
         for tool in ["gitea.backup", "gitea.restore"] {
             assert_eq!(
-                plugin_toolkit::dispatch::required_role(tool),
+                plugin_toolkit::tool_registry::registered_tools()
+                    .iter()
+                    .find(|t| t.name() == tool)
+                    .map(|t| t.required_role()),
                 Some("admin"),
                 "{tool}"
             );

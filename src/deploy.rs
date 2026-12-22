@@ -249,7 +249,13 @@ mod tests {
 
     async fn dispatch_err(args: plugin_toolkit::serde_json::Value) -> String {
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
-        match plugin_toolkit::dispatch::dispatch("gitea.deploy", args, &ctx).await {
+        match plugin_toolkit::tool_registry::registered_tools()
+            .iter()
+            .find(|t| t.name() == "gitea.deploy")
+            .unwrap()
+            .run_json(args, &ctx)
+            .await
+        {
             Ok(out) => panic!("gitea.deploy reported success without doing the work: {out}"),
             Err(e) => e.to_string(),
         }
@@ -394,7 +400,10 @@ mod tests {
     #[test]
     fn deploy_requires_admin() {
         assert_eq!(
-            plugin_toolkit::dispatch::required_role("gitea.deploy"),
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.deploy")
+                .map(|t| t.required_role()),
             Some("admin")
         );
     }

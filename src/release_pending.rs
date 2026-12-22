@@ -840,7 +840,10 @@ mod tests {
     #[test]
     fn publish_requires_admin_and_refusal_reveals_nothing() {
         assert_eq!(
-            plugin_toolkit::dispatch::required_role("gitea.release.publish"),
+            plugin_toolkit::tool_registry::registered_tools()
+                .iter()
+                .find(|t| t.name() == "gitea.release.publish")
+                .map(|t| t.required_role()),
             Some("admin")
         );
         let mut ctx = plugin_toolkit::tool_manifest::minimal_ctx();
