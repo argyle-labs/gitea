@@ -29,6 +29,7 @@ pub struct GiteaBackupResult {
 }
 
 #[orca_tool(
+    id = "787ac2fc-dcc5-7017-b846-c104ac384e70",
     domain = "gitea",
     verb = "backup",
     data_mutation = true,
@@ -62,6 +63,7 @@ pub struct GiteaRestoreResult {
 }
 
 #[orca_tool(
+    id = "8b903e0c-0666-7a39-983f-486d8ce04114",
     domain = "gitea",
     verb = "restore",
     data_mutation = true,
@@ -83,7 +85,9 @@ mod tests {
     use plugin_toolkit::serde_json::json;
 
     async fn dispatch_err(tool: &str, args: plugin_toolkit::serde_json::Value) -> String {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         match plugin_toolkit::tool_registry::registered_tools()
             .iter()
             .find(|t| t.name() == tool)

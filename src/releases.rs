@@ -276,6 +276,7 @@ pub struct ReleaseListOutput {
 }
 
 #[orca_tool(
+    id = "93743a95-e59a-7080-9f6b-a083e77119bb",
     domain = "gitea",
     verb = "release.list",
     role = "read",
@@ -613,6 +614,7 @@ pub struct ReleaseRunsOutput {
 }
 
 #[orca_tool(
+    id = "ebbc0942-4ca5-7b1a-be1f-dc89ba22cfe5",
     domain = "gitea",
     verb = "release.runs",
     role = "read",
@@ -877,6 +879,7 @@ pub struct RunnerFleetOutput {
 }
 
 #[orca_tool(
+    id = "560a9b83-d26b-7e39-ba49-cc57fd9812f6",
     domain = "gitea",
     verb = "runner.fleet",
     role = "read",

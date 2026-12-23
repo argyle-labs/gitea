@@ -23,5 +23,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
             Box::new(gitea::release_watch::dispatcher),
         )
         .diagnostics(gitea::storage::GiteaDiagnostics)
-        .serve(&plugin_toolkit::tool_registry::INVENTORY_DISPATCHER)
+        .serve()
 }

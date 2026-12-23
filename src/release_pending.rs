@@ -224,6 +224,7 @@ pub async fn list_pending(cfg: &Config, org: &str, repo: Option<&str>) -> Result
 }
 
 #[orca_tool(
+    id = "7ce26dcd-4865-7403-b6c5-b55ca0067cb2",
     domain = "gitea",
     verb = "release.pending",
     role = "read",
@@ -642,6 +643,7 @@ pub async fn publish_pending(
 
 // TODO(mfa): declare the fresh-MFA requirement here once core supports it.
 #[orca_tool(
+    id = "7a589973-853e-7003-a2e0-1d41fd31b592",
     domain = "gitea",
     verb = "release.publish",
     data_mutation = true,
@@ -846,7 +848,9 @@ mod tests {
                 .map(|t| t.required_role()),
             Some("admin")
         );
-        let mut ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let mut ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         ctx.set_caller(Some(caller("user")));
         let args: PublishArgs =
             plugin_toolkit::serde_json::from_value(json!({"endpoint": "e"})).unwrap();
