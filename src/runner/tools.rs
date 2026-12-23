@@ -468,6 +468,7 @@ fn join(locals: Vec<LocalInstall>, gitea: &[GiteaRunnerView]) -> Vec<RunnerView>
 }
 
 #[orca_tool(
+    id = "d52cc311-120a-75ff-bfee-b363471085a6",
     domain = "gitea",
     verb = "runner.list",
     role = "read",
@@ -654,6 +655,7 @@ fn config_drifted(on_disk: Option<&str>, rendered: Option<&str>) -> bool {
 }
 
 #[orca_tool(
+    id = "f708e0a7-c770-71c1-b674-5a2b31298420",
     domain = "gitea",
     verb = "runner.health",
     role = "read",
@@ -842,6 +844,7 @@ fn account_still_applied_here(
 }
 
 #[orca_tool(
+    id = "cfebbe14-b14d-71ce-87e4-e0afbe51d149",
     domain = "gitea",
     verb = "runner.install",
     role = "admin",
@@ -1015,6 +1018,7 @@ pub struct RunnerUninstallArgs {
 }
 
 #[orca_tool(
+    id = "805728ab-cf0f-714b-accc-3368a7baa93c",
     domain = "gitea",
     verb = "runner.uninstall",
     role = "admin",
@@ -1142,6 +1146,7 @@ pub fn upgrade_target(
 }
 
 #[orca_tool(
+    id = "915c830f-27e9-7215-85c6-8b31cca10c12",
     domain = "gitea",
     verb = "runner.upgrade",
     role = "admin",
@@ -1233,6 +1238,7 @@ pub struct RunnerHealArgs {
 }
 
 #[orca_tool(
+    id = "96e4cb2f-bab8-7815-808a-e33f3cfba4ac",
     domain = "gitea",
     verb = "runner.heal",
     role = "admin",
@@ -1362,6 +1368,7 @@ pub struct RunnerDrainArgs {
 }
 
 #[orca_tool(
+    id = "d96a75c6-91d5-78ff-adac-3f197d599a98",
     domain = "gitea",
     verb = "runner.drain",
     role = "admin",
@@ -1538,6 +1545,7 @@ pub fn takeover_only_args(args: &RunnerAdoptArgs) -> Vec<&'static str> {
 }
 
 #[orca_tool(
+    id = "cd51bd13-6f5c-7093-a780-1759728ad28c",
     domain = "gitea",
     verb = "runner.adopt",
     role = "admin",
@@ -2242,7 +2250,9 @@ mod tests {
 
     #[tokio::test]
     async fn dispatched_dry_run_without_a_caller_is_refused_before_anything_runs() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         for (tool, args) in [
             (
                 "gitea.runner.upgrade",

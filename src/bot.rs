@@ -829,6 +829,7 @@ async fn ensure_team(
 }
 
 #[orca_tool(
+    id = "44bdefe1-5861-74dc-b0e6-c3d2b5bf292b",
     domain = "gitea",
     verb = "bot.create",
     role = "admin",
@@ -945,6 +946,7 @@ pub struct TokenCreateOutput {
 }
 
 #[orca_tool(
+    id = "afe768d9-2316-71c8-ae7c-1233d025620f",
     domain = "gitea",
     verb = "token.create",
     role = "admin",
@@ -1376,7 +1378,9 @@ mod tests {
 
     #[tokio::test]
     async fn dry_runs_without_admin_caller_are_refused() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         for (tool, args) in [
             (
                 "gitea.bot.create",

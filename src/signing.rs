@@ -861,6 +861,7 @@ fn read_ini(path: &str) -> Result<String> {
 }
 
 #[orca_tool(
+    id = "415c6eac-3ec8-77ac-9762-33ba219f4fc5",
     domain = "gitea",
     verb = "signing",
     role = "admin",
@@ -1171,6 +1172,7 @@ pub struct SigningKeyArgs {
 }
 
 #[orca_tool(
+    id = "6f6b966e-b2ab-793d-aa9c-b34a17c836f8",
     domain = "gitea",
     verb = "signing.key",
     role = "admin",
@@ -1276,6 +1278,7 @@ pub struct UpdateStyleOutput {
 }
 
 #[orca_tool(
+    id = "f4baba9f-cac6-72ea-9fc0-1d841cf136f5",
     domain = "gitea",
     verb = "update_style",
     role = "admin",
@@ -1388,6 +1391,7 @@ pub fn signing_actions(config: &std::collections::BTreeMap<String, String>) -> V
 }
 
 #[orca_tool(
+    id = "826b1199-0cfd-7208-a876-f553a95ea8d3",
     domain = "gitea",
     verb = "signing.status",
     role = "admin",
@@ -1867,7 +1871,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ini = dir.join("app.ini");
         std::fs::write(&ini, INI).unwrap();
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         for dry_run in [false, true] {
             let err = plugin_toolkit::tool_registry::registered_tools()
 .iter()

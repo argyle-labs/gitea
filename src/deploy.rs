@@ -211,6 +211,7 @@ pub struct GiteaDeployArgs {
 }
 
 #[orca_tool(
+    id = "6d324f6d-7411-7bb6-8360-9b29d1d6ef65",
     domain = "gitea",
     verb = "deploy",
     data_mutation = true,
@@ -248,7 +249,9 @@ mod tests {
     }
 
     async fn dispatch_err(args: plugin_toolkit::serde_json::Value) -> String {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         match plugin_toolkit::tool_registry::registered_tools()
             .iter()
             .find(|t| t.name() == "gitea.deploy")

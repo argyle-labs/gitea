@@ -413,6 +413,7 @@ pub fn ci_status(
 }
 
 #[orca_tool(
+    id = "42b39c85-1449-717f-8d23-2313a30da0ce",
     domain = "gitea",
     verb = "ci.status",
     role = "admin",
@@ -810,6 +811,7 @@ pub struct PrListOutput {
 }
 
 #[orca_tool(
+    id = "1e9226f2-5488-73bb-ae06-acfbde95a4d6",
     domain = "gitea",
     verb = "pr.list",
     role = "admin",

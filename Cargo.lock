@@ -37,7 +37,7 @@ checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -81,9 +81,9 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "bytes"
-version = "1.12.1"
+version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cc"
@@ -156,7 +156,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -167,9 +167,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "combine"
-version = "4.6.8"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfc320937d09e6de266b31b9afb480f197d7a861be86be7cb2ea7e5d1bfffc5e"
+checksum = "4975c25ba6a0c525b83d1595ce81a38c8fdfe494c9d54a16d4b5509c57f8dc22"
 dependencies = [
  "bytes",
  "memchr",
@@ -272,7 +272,7 @@ checksum = "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -283,9 +283,9 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "equivalent"
-version = "1.0.2"
+version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
+checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "errno"
@@ -294,7 +294,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -380,7 +380,7 @@ checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -477,9 +477,9 @@ dependencies = [
 
 [[package]]
 name = "graphql_client_codegen"
-version = "0.16.1"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95b1743f3082fb43c15c11c319afc4a2f7e55e3a245999c5342cea5076690b27"
+checksum = "aa0141e66c8d0302f8a586df12ad5d0cf87c0fa8c391f2f5b5dc296312dce569"
 dependencies = [
  "graphql-introspection-query",
  "graphql-parser",
@@ -488,7 +488,7 @@ dependencies = [
  "quote",
  "serde",
  "serde_json",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -504,9 +504,9 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
-version = "0.17.1"
+version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "heck"
@@ -746,12 +746,12 @@ dependencies = [
 
 [[package]]
 name = "indexmap"
-version = "2.14.2"
+version = "2.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1",
+ "hashbrown 0.17.2",
  "serde",
  "serde_core",
 ]
@@ -773,9 +773,9 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "itoa"
-version = "1.0.18"
+version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jni"
@@ -887,9 +887,9 @@ dependencies = [
 
 [[package]]
 name = "memchr"
-version = "2.8.3"
+version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mio"
@@ -1009,9 +1009,9 @@ checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
 name = "orca-acquisition"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "eda6267426951774ec6c283cae27114d9209ac2496bb73c8e163bfbc051313ce"
+checksum = "ce5eefb2653dc1aaa9ce1d587ee922abf5c18d0ab5b6984b66ceb5417c25c55b"
 dependencies = [
  "orca-contract",
  "schemars 1.2.2",
@@ -1022,14 +1022,15 @@ dependencies = [
 
 [[package]]
 name = "orca-contract"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "da25012171704116e336f99847831dc894f30d47db5cd240128265b06fe2f19e"
+checksum = "e9a3a66f39a58e50065110e871ae844e3d63142e6f6e9f1c715b89589e4dff87"
 dependencies = [
  "anyhow",
  "async-trait",
  "include_dir",
  "orca-derive",
+ "orca-env",
  "orca-utils",
  "schemars 1.2.2",
  "serde",
@@ -1039,9 +1040,9 @@ dependencies = [
 
 [[package]]
 name = "orca-deploy-target"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "9e3d2a5f249d282cc3dad0bec2201059f6c29be647ceeff9938deea94feb456e"
+checksum = "ac7aca928f08d629b447f5a89c2082c3cdcd57642b9e1154cdc361c5ede4e4cb"
 dependencies = [
  "async-trait",
  "orca-plugin-abi",
@@ -1055,58 +1056,67 @@ dependencies = [
 
 [[package]]
 name = "orca-derive"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "ef7678bd89dba95dd2d73b5e7820d2fd91bb9e7d7eb952a1c39107292b8ae6b7"
+checksum = "f13065de5687d4787c489f819c6e2b99478a98ab4f2dec8cb720ed1fbcdcc8ad"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
 name = "orca-derive-resource"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "da3a4a0941510fa4cbf561951695358073c06c7ca1220fd637278f9044afd2bf"
+checksum = "c4551b47212f658f280f01a149893b8aec0c6b0776153c16d1276fdbff05ccdc"
 dependencies = [
  "orca-derive-support",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
 name = "orca-derive-support"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "87577eaa9c2908c631d63fc478ad6f0a86f9bda112ee5e9bf0f1a1f5b2b03b29"
+checksum = "9e2975eab117a4bd91b28ca7a5567f80d225213070e0734d0765b847734d7a32"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 2.0.119",
  "toml",
 ]
 
 [[package]]
 name = "orca-derive-tool"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "9860aff3463be192782a160fd4361ecb97f22afc5863f3aae5cc4290ba9382f4"
+checksum = "60b136d559449b0174ad6afe6fd5eaf59e21fc7b7e8cef623b2f7f3a1f5c8c48"
 dependencies = [
  "orca-derive-support",
  "orca-verb-shape",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "orca-env"
+version = "0.2.9-rc.11"
+source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
+checksum = "701d0dc7aec257943e46f79a8b90663f957e2aed9ca9fd534cc9f08b9cbefe04"
+dependencies = [
+ "orca-utils",
 ]
 
 [[package]]
 name = "orca-macro-runtime"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "dd62da0c538185541ba832b576032d07b6535b0d22bc59959c4ae297a0a750d7"
+checksum = "27bc688b7e193efa6424675f727a74cad579884b0d56f933c4bd07e1dde4e885"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1126,9 +1136,9 @@ dependencies = [
 
 [[package]]
 name = "orca-media"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "bda33c9f9235efe61fe6d6a807c3a03257de84a7c247f621178a4d873a11822b"
+checksum = "b276bf7287e0c4340f3b96fc2ee399c2feb2cb9e6dabd54e1e5d3b0551cd5718"
 dependencies = [
  "num-traits",
  "orca-derive",
@@ -1142,9 +1152,9 @@ dependencies = [
 
 [[package]]
 name = "orca-openapi"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "b5933a0b52182515cd9560a1439c9b4bbd3d1d0004898a023782f36b1a9c9577"
+checksum = "4f592dc1cc84c1456a8d55c2459f5ba24e5ccd9f5a78ab7372d44765a280bee4"
 dependencies = [
  "anyhow",
  "indexmap",
@@ -1161,9 +1171,9 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-abi"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "9af81bb9d1f8893a5eda5946cba03885aa03b18ff270e675d751d7692e7583c3"
+checksum = "a0f2995e3641cfd8ac058173cb528cf7afa99f63c328af39b6924141aaf4262d"
 dependencies = [
  "schemars 1.2.2",
  "serde",
@@ -1171,9 +1181,9 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-proto"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "44d238626957ccd542af5ffd6c054f635312f7270e36443c6c176884fe71b3ba"
+checksum = "a092937c4b0f0f8ed9618ab3d56cecd16a312cab4c3f260e207d4c5967f4c70d"
 dependencies = [
  "orca-plugin-abi",
  "serde",
@@ -1183,9 +1193,9 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-toolkit"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "30ce135c23f8af26a322824e8288d8a52ee2f3b2081682245492544d7408f3da"
+checksum = "d688da7348778ecdd3b73d79bb649466278a63e779cae88b5f1a794ea9fdbb58"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1220,15 +1230,16 @@ dependencies = [
 
 [[package]]
 name = "orca-plugin-toolkit-build"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "1f1ec12c8f18f605d731968872039b9253bdf936a4abcde18ab14a579a8f745f"
+checksum = "dfddc6bd82568a817fc2cd67ac6525cddf1e6d96401ce07cccf827b9c463274b"
 dependencies = [
  "anyhow",
  "graphql-parser",
  "graphql_client_codegen",
  "heck",
  "openapiv3",
+ "orca-derive-support",
  "orca-openapi",
  "orca-plugin-proto",
  "orca-utils",
@@ -1239,16 +1250,15 @@ dependencies = [
  "quote",
  "serde_json",
  "syn 2.0.119",
- "syn 3.0.6",
  "typify-impl",
  "unicode-ident",
 ]
 
 [[package]]
 name = "orca-service"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "5de50a4c4eae596419bab12cc0956fe4686b755b7f33ff5a729f0c6c6bd4019e"
+checksum = "afcf722e2823612035e7ac8b7650625983538a21528d24a0ebc5b12a24c6f6ae"
 dependencies = [
  "orca-contract",
  "orca-deploy-target",
@@ -1262,9 +1272,9 @@ dependencies = [
 
 [[package]]
 name = "orca-storage"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "75acd6158fad785d5738506b0ae494fb70405898bdfe3caa7f801196780c138b"
+checksum = "17d016d1677e2c816a39724de6a5ed545798c67e743d6fff16292107e784b43a"
 dependencies = [
  "orca-derive",
  "orca-utils",
@@ -1276,9 +1286,9 @@ dependencies = [
 
 [[package]]
 name = "orca-tool-registry"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "298b5962eb02ee24c0def062a3a515e351f2b1da0ac172fc0d50c18f6c2f4a3a"
+checksum = "6fb4031e30d44081407b7e07eae0d08908f788d72f3b8326a461f38bccad5f42"
 dependencies = [
  "anyhow",
  "clap",
@@ -1296,9 +1306,9 @@ dependencies = [
 
 [[package]]
 name = "orca-utils"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "549b8f5948bc35f9df08357ec2984af8e384f4e8de379d42763b90c8754ee0f2"
+checksum = "b13baa995f0b0b177355ed915678a4682543213683e94383ed95fdb1d65822e4"
 dependencies = [
  "anyhow",
  "base64",
@@ -1326,9 +1336,9 @@ dependencies = [
 
 [[package]]
 name = "orca-verb-shape"
-version = "0.2.9-rc.7"
+version = "0.2.9-rc.11"
 source = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"
-checksum = "198666b1a932982a54bbecc592f76f115c3338d540a709cb75de0ec2470b3bb0"
+checksum = "adc845af91839a6dc7ae11b680cd1474c8b2bc79b5bee323a29b611628b45cef"
 
 [[package]]
 name = "parking_lot"
@@ -1523,7 +1533,7 @@ checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1645,7 +1655,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1700,7 +1710,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1799,7 +1809,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "serde_derive_internals 0.30.0",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1868,7 +1878,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1890,7 +1900,7 @@ checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2070,9 +2080,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.6"
+version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8593e8e72159ed2257d083c7a454a85cbf854f37a0966d8d483aff8c8a3ebcee"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2096,7 +2106,7 @@ checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2122,7 +2132,7 @@ dependencies = [
  "fastrand",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2162,7 +2172,7 @@ checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2239,7 +2249,7 @@ checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2484,9 +2494,9 @@ dependencies = [
 
 [[package]]
 name = "unicode-ident"
-version = "1.0.26"
+version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
+checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "unicode-segmentation"
@@ -2624,7 +2634,7 @@ dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
  "wasm-bindgen-shared",
 ]
 
@@ -2691,7 +2701,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2923,7 +2933,7 @@ checksum = "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
  "synstructure",
 ]
 
@@ -2944,7 +2954,7 @@ checksum = "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
  "synstructure",
 ]
 
@@ -2984,7 +2994,7 @@ checksum = "34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]

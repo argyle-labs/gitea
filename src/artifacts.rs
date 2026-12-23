@@ -391,6 +391,7 @@ pub(crate) async fn run_cron(
 }
 
 #[orca_tool(
+    id = "ed6628a3-c0f6-7083-8a8d-aef59134b10a",
     domain = "gitea",
     verb = "actions.artifacts.prune",
     data_mutation = true,
@@ -659,7 +660,9 @@ mod tests {
 
     #[tokio::test]
     async fn dry_run_without_admin_caller_is_refused() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         let err = plugin_toolkit::tool_registry::registered_tools()
             .iter()
             .find(|t| t.name() == "gitea.actions.artifacts.prune")

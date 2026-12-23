@@ -374,6 +374,7 @@ pub struct StorageDetailArgs {
 }
 
 #[orca_tool(
+    id = "075354b0-98f1-74e1-8910-eb87c3c1f006",
     domain = "gitea",
     verb = "storage.detail",
     role = "admin",
@@ -420,6 +421,7 @@ fn default_older_than_hours() -> u32 {
 }
 
 #[orca_tool(
+    id = "ea401c44-7dcb-72c6-964f-dfdafb7d4209",
     domain = "gitea",
     verb = "actions.artifacts.delete",
     data_mutation = true,
@@ -549,6 +551,7 @@ pub struct CronExecOutput {
 }
 
 #[orca_tool(
+    id = "044ed93d-926b-7f0d-ba78-a8bf3d784048",
     domain = "gitea",
     verb = "admin.cron.exec",
     data_mutation = true,
@@ -681,6 +684,7 @@ async fn remediate(
 }
 
 #[orca_tool(
+    id = "9ed4b827-6f6b-7cc4-8f2c-40196459dac1",
     domain = "gitea",
     verb = "storage.remediate",
     data_mutation = true,
@@ -1133,7 +1137,9 @@ mod tests {
 
     #[tokio::test]
     async fn dry_runs_without_admin_caller_are_refused() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx();
+        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        );
         for (tool, args) in [
             (
                 "gitea.actions.artifacts.delete",
