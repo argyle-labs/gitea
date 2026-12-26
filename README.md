@@ -267,7 +267,7 @@ gitea.ci.failure --endpoint home --repo argyle-labs/orca --pr 1650
 gitea.ci.log     --endpoint home --repo argyle-labs/orca --job 44017 --offset 1000
 ```
 
-The `gitea-ci` diagnostics provider reports each open PR with failing CI as
+The `gitea` diagnostics provider also reports each open PR with failing CI as
 `pr-ci:<endpoint>:<owner/repo>#<n>` with the failed check names and a link to
 the first failed job. Findings carry no log text; `gitea.ci.failure` (admin)
 returns the errors. A scan inspects up to 30 open PRs, 4 at a time, within a
@@ -343,8 +343,8 @@ orca config upsert schedule gitea-storage \
     health classification, step plans, the local executor, and the verbs.
   - `ci.rs` — `gitea.ci.status` / `gitea.pr.list`: CI jobs, runs, stuck-job
     causes and open PRs with their CI state.
-  - `ci_failure.rs` — `gitea.ci.failure` / `gitea.ci.log` and the `gitea-ci`
-    diagnostics provider for open PRs with failing CI.
+  - `ci_failure.rs` — `gitea.ci.failure` / `gitea.ci.log` and the failing-CI
+    findings of the `gitea` diagnostics provider.
   - `log_excerpt.rs` — job-log cleaning, paging and error extraction rules;
     tested against the samples in `tests/fixtures/ci_logs/`.
   - `artifacts.rs` — `gitea.actions.artifacts.prune`: Actions artifact
