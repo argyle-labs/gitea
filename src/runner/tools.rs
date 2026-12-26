@@ -2259,6 +2259,41 @@ mod tests {
                 "gitea.runner.adopt",
                 json!({"endpoint": "e", "name": "r1", "registration": "/r", "dry_run": true}),
             ),
+            ("gitea.signing", json!({"endpoint": "e", "dry_run": true})),
+            (
+                "gitea.signing.key",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            ("gitea.signing.status", json!({"endpoint": "e"})),
+            (
+                "gitea.update_style",
+                json!({"endpoint": "e", "style": "s", "dry_run": true}),
+            ),
+            (
+                "gitea.bot.create",
+                json!({"endpoint": "e", "username": "u", "email": "u@e", "dry_run": true}),
+            ),
+            (
+                "gitea.token.create",
+                json!({"endpoint": "e", "username": "u", "token_name": "t", "scopes": [], "dry_run": true}),
+            ),
+            ("gitea.storage.detail", json!({"endpoint": "e"})),
+            (
+                "gitea.storage.remediate",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            (
+                "gitea.actions.artifacts.prune",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            (
+                "gitea.actions.artifacts.delete",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            (
+                "gitea.admin.cron.exec",
+                json!({"endpoint": "e", "task": "cleanup_actions", "dry_run": true}),
+            ),
         ] {
             for ctx in [&plain, &relayed] {
                 let err = plugin_toolkit::tool_registry::registered_tools()
