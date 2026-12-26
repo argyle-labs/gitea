@@ -1,0 +1,41 @@
+2026-12-25T19:22:35.0593482Z [ "$rc" -eq 0 ] || exit 0
+2026-12-25T19:22:35.0593521Z echo "hit=true" >> "$GITHUB_OUTPUT"
+2026-12-25T19:22:35.0593566Z echo "sha=$sha" >> "$GITHUB_OUTPUT"
+2026-12-25T19:22:35.0593612Z echo "pass cache hit for $JOB${ALSO:+ (+ $ALSO)} at $HASH from ${sha:-unknown}"
+2026-12-25T19:22:35.0593657Z shell: bash --noprofile --norc -e -o pipefail {0}
+2026-12-25T19:22:35.0593733Z env:
+2026-12-25T19:22:35.0593775Z   MODE: check
+2026-12-25T19:22:35.0593808Z   JOB: lint-duplication
+2026-12-25T19:22:35.0593841Z   HASH: f70172583477460eec2e19b1b6627a84495e5388f6562c5c127020f810b6e024
+2026-12-25T19:22:35.0593893Z   ALSO: 
+2026-12-25T19:22:35.0593924Z   FORCE: false
+2026-12-25T19:22:35.0593956Z   WAIT_SECONDS: 0
+2026-12-25T19:22:35.0593985Z   WAIT_SHA: 
+2026-12-25T19:22:35.0594016Z   STATUS_TOKEN: 
+2026-12-25T19:22:35.0594051Z   ENDPOINT: 192.0.2.10:3900
+2026-12-25T19:22:35.0594090Z   BUCKET: sccache
+2026-12-25T19:22:35.0594119Z   S3_REGION: garage
+2026-12-25T19:22:35.0594153Z   S3_ACCESS_KEY: ***
+2026-12-25T19:22:35.0594192Z   S3_SECRET_KEY: ***
+2026-12-25T19:22:35.0594225Z ::endgroup::
+2026-12-25T19:22:35.0919942Z no lint-duplication pass for f70172583477460eec2e19b1b6627a84495e5388f6562c5c127020f810b6e024
+2026-12-25T19:22:35.1187398Z ::endgroup::
+2026-12-25T19:22:35.1525337Z ::group::Run set -euo pipefail
+2026-12-25T19:22:35.1525554Z set -euo pipefail
+2026-12-25T19:22:35.1525598Z node --experimental-strip-types --no-warnings lint/duplication.ts
+2026-12-25T19:22:35.1525652Z node --experimental-strip-types --no-warnings lint/shared-types.ts
+2026-12-25T19:22:35.1525708Z shell: bash --noprofile --norc -e -o pipefail {0}
+2026-12-25T19:22:35.1525755Z ::endgroup::
+2026-12-25T19:22:36.5694617Z Baseline /tmp/orca-jscpd-7SGUyG/current.json updated: 57 fingerprints added, 0 removed (57 total)
+2026-12-25T19:22:36.6360692Z duplication: ok (56 baselined)
+2026-12-25T19:22:37.2666367Z shared-types: type defined in more than one crate: Snapshot: orca-config-source orca-utils
+2026-12-25T19:22:37.2884923Z ##[error]Process completed with exit code 1.
+2026-12-25T19:22:37.3205441Z ::group::Run Input hash (no-compile)
+2026-12-25T19:22:37.3205635Z with:
+2026-12-25T19:22:37.3205690Z   actions: job-lint-no-compile
+2026-12-25T19:22:37.3205737Z   image: ci-rust:1.95.0
+2026-12-25T19:22:37.3205777Z   paths: .
+2026-12-25T19:22:37.3205810Z   workflow-file: .github/workflows/ci.yml
+2026-12-25T19:22:37.3661256Z ::group::Run set -euo pipefail
+2026-12-25T19:22:37.3661449Z set -euo pipefail
+2026-12-25T19:22:37.3661498Z hash=$("$GITHUB_ACTION_PATH/hash.sh")

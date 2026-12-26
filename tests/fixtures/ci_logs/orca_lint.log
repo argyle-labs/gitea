@@ -1,0 +1,161 @@
+    Checking orca-conversation v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/conversation)
+    Checking orca-system-plugins v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-plugins)
+    Checking orca-system-storage v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-storage)
+    Checking orca-system-ops v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-ops)
+    Checking orca-mesh v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/mesh)
+    Checking orca-system-services v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-services)
+    Checking orca-inventory v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/orca-inventory)
+    Checking orca-backup v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/backup)
+    Checking orca-system-lifecycle v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-lifecycle)
+    Checking orca-rollout v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/rollout)
+    Checking orca-views v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/views)
+    Finished `dev` profile [unoptimized] target(s) in 44.84s
+==> dup-crates
+dup-crates: every duplicate is one orca already tracks in docs/dup-baseline.txt
+==> cargo-deny
+advisories ok, bans ok, licenses ok, sources ok
+==> architecture
+architecture: ok (4 baselined)
+==> shared-types
+shared-types: ok (70 baselined)
+==> typos
+==> taplo
+==> yamllint
+==> comments
+projects/contract/src/error.rs: 12 comment lines, baseline still records 18; run update to lower it
+projects/notifications/src/dismissable/row.rs: 55 comment lines, baseline still records 60; run update to lower it
+
+New code carries no comments. A comment that must stay needs the owner's approval, recorded in the exceptions file.
+==> duplication
+duplication: ok (no clones)
+==> shellcheck-directives
+==> shellcheck
+orca-lint: lint/package.json does not depend on @argyle-labs/eslint-config
+==> npm ci:projects/eslint-config
+npm error code EUSAGE
+npm error
+npm error The `npm ci` command can only install with an existing package-lock.json or
+npm error npm-shrinkwrap.json with lockfileVersion >= 1. Run an install with npm@5 or
+npm error later to generate a package-lock.json file, then try again.
+npm error
+npm error Clean install a project
+npm error
+npm error Usage:
+npm error npm ci
+npm error
+npm error Options:
+npm error [--install-strategy <hoisted|nested|shallow|linked>] [--legacy-bundling]
+npm error [--global-style] [--omit <dev|optional|peer> [--omit <dev|optional|peer> ...]]
+npm error [--include <prod|dev|optional|peer> [--include <prod|dev|optional|peer> ...]]
+npm error [--strict-peer-deps] [--foreground-scripts] [--ignore-scripts]
+npm error [--allow-directory <all|none|root>] [--allow-file <all|none|root>]
+npm error [--allow-git <all|none|root>] [--allow-remote <all|none|root>]
+npm error [--allow-scripts <package-list> [--allow-scripts <package-list> ...]]
+npm error [--strict-allow-scripts] [--dangerously-allow-all-scripts] [--no-audit]
+npm error [--no-bin-links] [--no-fund] [--dry-run]
+npm error [-w|--workspace <workspace-name> [-w|--workspace <workspace-name> ...]]
+npm error [--workspaces] [--include-workspace-root] [--install-links]
+npm error
+npm error   --install-strategy
+npm error     Sets the strategy for installing packages in node_modules.
+npm error
+npm error   --legacy-bundling
+npm error     Instead of hoisting package installs in `node_modules`, install packages
+npm error
+npm error   --global-style
+npm error     Only install direct dependencies in the top level `node_modules`,
+npm error
+npm error   --omit
+npm error     Dependency types to omit from the installation tree on disk.
+npm error
+npm error   --include
+npm error     Option that allows for defining which types of dependencies to install.
+npm error
+npm error   --strict-peer-deps
+npm error     If set to `true`, and `--legacy-peer-deps` is not set, then _any_
+npm error
+npm error   --foreground-scripts
+npm error     Run all build scripts (ie, `preinstall`, `install`, and
+npm error
+npm error   --ignore-scripts
+npm error     If true, npm does not run scripts specified in package.json files.
+npm error
+npm error   --allow-directory
+npm error     Limits the ability for npm to install dependencies from directories.
+npm error
+npm error   --allow-file
+npm error     Limits the ability for npm to install dependencies from tarball files.
+npm error
+npm error   --allow-git
+npm error     Limits the ability for npm to fetch dependencies from git references.
+npm error
+npm error   --allow-remote
+npm error     Limits the ability for npm to fetch dependencies from urls.
+npm error
+npm error   --allow-scripts
+npm error     Comma-separated list of packages whose install-time lifecycle scripts
+npm error
+npm error   --strict-allow-scripts
+npm error     If `true`, turn the install-script policy from a warning into a hard
+npm error
+npm error   --dangerously-allow-all-scripts
+npm error     If `true`, bypass the `allowScripts` policy entirely and run every
+npm error
+npm error   --audit
+npm error     When "true" submit audit reports alongside the current npm command to the
+npm error
+npm error   --bin-links
+npm error     Tells npm to create symlinks (or `.cmd` shims on Windows) for package
+npm error
+npm error   --fund
+npm error     When "true" displays the message at the end of each `npm install`
+npm error
+npm error   --dry-run
+npm error     Indicates that you don't want npm to make any changes and that it should
+npm error
+npm error   -w|--workspace
+npm error     Enable running a command in the context of the configured workspaces of the
+npm error
+npm error   --workspaces
+npm error     Set to true to run the command in the context of **all** configured
+npm error
+npm error   --include-workspace-root
+npm error     Include the workspace root when workspaces are enabled for a command.
+npm error
+npm error   --install-links
+npm error     When set file: protocol dependencies will be packed and installed as
+npm error
+npm error
+npm error aliases: clean-install, ic, install-clean, isntall-clean
+npm error
+npm error Run "npm help ci" for more info
+npm error A complete log of this run can be found in: /home/dev/.npm/_logs/2026-12-26T05_06_13_358Z-debug-0.log
+==> eslint:projects/eslint-config
+npm warn exec The following package was not found and will be installed: eslint@10.17.0
+
+Oops! Something went wrong! :(
+
+ESLint: 10.17.0
+
+ESLint couldn't find an eslint.config.* file.
+
+From ESLint v9.0.0, the default configuration file is now eslint.config.*.
+If you are using a .eslintrc.* file, please follow the migration guide
+to update your configuration file to the new format:
+
+https://eslint.org/docs/latest/use/configure/migration-guide
+
+If you still have problems after following the migration guide, please stop by
+https://eslint.org/chat/help to chat with the team.
+
+==> tsc:projects/eslint-config
+
+[41m                                                                               [0m
+[41m[37m                This is not the tsc command you are looking for                [0m
+[41m                                                                               [0m
+
+To get access to the TypeScript compiler, [34mtsc[0m, from the command line either:
+
+- Use [1mnpm install typescript[0m to first add TypeScript to your project [1mbefore[0m using npx
+- Use [1myarn[0m to avoid accidentally running code from un-installed packages
+orca-lint: failed: comments eslint-config:lint npm ci:projects/eslint-config eslint:projects/eslint-config tsc:projects/eslint-config

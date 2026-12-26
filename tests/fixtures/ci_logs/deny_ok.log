@@ -1,0 +1,42 @@
+cargo-machete didn't find any unused dependencies in projects/graphql. Good job!
+cargo-machete didn't find any unused dependencies in projects/hosts. Good job!
+cargo-machete didn't find any unused dependencies in projects/identities. Good job!
+cargo-machete didn't find any unused dependencies in projects/inventory-tests. Good job!
+cargo-machete didn't find any unused dependencies in projects/lint-ratchet. Good job!
+cargo-machete didn't find any unused dependencies in projects/macro-runtime. Good job!
+cargo-machete didn't find any unused dependencies in projects/mcp. Good job!
+cargo-machete didn't find any unused dependencies in projects/media. Good job!
+cargo-machete didn't find any unused dependencies in projects/mesh. Good job!
+cargo-machete didn't find any unused dependencies in projects/model. Good job!
+cargo-machete didn't find any unused dependencies in projects/namespace. Good job!
+cargo-machete didn't find any unused dependencies in projects/notifications. Good job!
+cargo-machete didn't find any unused dependencies in projects/openapi. Good job!
+cargo-machete didn't find any unused dependencies in projects/orca-inventory. Good job!
+cargo-machete didn't find any unused dependencies in projects/plugin-abi. Good job!
+cargo-machete didn't find any unused dependencies in projects/plugin-loader. Good job!
+cargo-machete didn't find any unused dependencies in projects/plugin-proto. Good job!
+cargo-machete didn't find any unused dependencies in projects/plugin-toolkit-build. Good job!
+cargo-machete didn't find any unused dependencies in projects/plugin-toolkit. Good job!
+cargo-machete didn't find any unused dependencies in projects/replicate. Good job!
+cargo-machete didn't find any unused dependencies in projects/route. Good job!
+cargo-machete didn't find any unused dependencies in projects/runtime. Good job!
+cargo-machete didn't find any unused dependencies in projects/secrets. Good job!
+cargo-machete didn't find any unused dependencies in projects/server. Good job!
+cargo-machete didn't find any unused dependencies in projects/service. Good job!
+cargo-machete didn't find any unused dependencies in projects/spec. Good job!
+cargo-machete didn't find any unused dependencies in projects/storage. Good job!
+cargo-machete didn't find any unused dependencies in projects/system-lifecycle. Good job!
+cargo-machete didn't find any unused dependencies in projects/system-ops. Good job!
+cargo-machete didn't find any unused dependencies in projects/system-plugins. Good job!
+cargo-machete didn't find any unused dependencies in projects/system-services. Good job!
+cargo-machete didn't find any unused dependencies in projects/system-storage. Good job!
+cargo-machete didn't find any unused dependencies in projects/system. Good job!
+cargo-machete didn't find any unused dependencies in projects/thin-plugin-fixture. Good job!
+cargo-machete didn't find any unused dependencies in projects/tool-registry. Good job!
+cargo-machete didn't find any unused dependencies in projects/utils. Good job!
+cargo-machete didn't find any unused dependencies in projects/verb-shape. Good job!
+cargo-machete didn't find any unused dependencies in projects/views. Good job!
+cargo-machete didn't find any unused dependencies in projects/wol. Good job!
+Done!
+==> cargo deny
+advisories ok, bans ok, licenses ok, sources ok

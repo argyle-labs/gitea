@@ -696,7 +696,7 @@ async fn fetch_open_prs(
 }
 
 /// The head commit's statuses (one page) and Gitea's total count.
-async fn fetch_combined_status(
+pub(crate) async fn fetch_combined_status(
     cfg: &Config,
     repo: &str,
     sha: &str,
