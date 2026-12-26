@@ -55,6 +55,11 @@ pub struct PendingRelease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ci_state: Option<String>,
     pub has_notes: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Why the head or CI facts could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverified: Option<String>,
 }
 
 /// Every release of a repo, drafts and published, newest first as Gitea returns them.
@@ -86,6 +91,8 @@ fn pending_of(repo: &str, r: &types::Release) -> Option<PendingRelease> {
         at_main_head: None,
         ci_state: None,
         has_notes: r.body.as_deref().is_some_and(|b| !b.trim().is_empty()),
+        target: r.target_commitish.clone(),
+        unverified: None,
     })
 }
 
@@ -119,36 +126,58 @@ async fn tag_commit(cfg: &Config, repo: &str, tag: &str, target: Option<&str>) -
     }
 }
 
-async fn ci_state(cfg: &Config, repo: &str, sha: &str) -> Option<String> {
+async fn ci_state(cfg: &Config, repo: &str, sha: &str) -> Result<Option<String>> {
     let path = format!(
         "{}/commits/{}/status",
-        repo_path(repo).ok()?,
+        repo_path(repo)?,
         plugin_toolkit::url::encode(sha)
     );
-    get_json::<crate::ci::RawCombinedStatus>(cfg, &path)
-        .await
-        .ok()?
-        .state
+    Ok(get_json::<crate::ci::RawCombinedStatus>(cfg, &path)
+        .await?
+        .state)
 }
 
-async fn main_head(cfg: &Config, repo: &str) -> Option<String> {
-    let path = format!("{}/branches/{MAIN}", repo_path(repo).ok()?);
+async fn main_head(cfg: &Config, repo: &str) -> std::result::Result<String, String> {
+    let path = format!(
+        "{}/branches/{MAIN}",
+        repo_path(repo).map_err(|e| format!("{e:#}"))?
+    );
     get_json::<RawBranch>(cfg, &path)
         .await
-        .ok()
         .map(|b| b.commit.id)
+        .map_err(|e| format!("{e:#}"))
 }
 
 /// Fill in the facts `select_publish` gates on: head of main and CI state.
-async fn vet_draft(cfg: &Config, p: &mut PendingRelease, target: Option<&str>, head: Option<&str>) {
+async fn vet_draft(
+    cfg: &Config,
+    p: &mut PendingRelease,
+    target: Option<&str>,
+    head: &std::result::Result<String, String>,
+) {
     let Some(commit) = tag_commit(cfg, &p.repo, &p.tag, target).await else {
+        p.unverified = Some("cannot resolve the target commit".into());
         return;
     };
-    if let Some(head) = head {
-        p.at_main_head = points_at_head(&commit, head);
+    match head {
+        Ok(head) => p.at_main_head = points_at_head(&commit, head),
+        Err(e) => p.unverified = Some(format!("reading the head of {MAIN}: {e}")),
     }
     if is_sha(&commit) {
-        p.ci_state = ci_state(cfg, &p.repo, &commit).await;
+        match ci_state(cfg, &p.repo, &commit).await {
+            Ok(state) => p.ci_state = state,
+            Err(e) => {
+                p.unverified
+                    .get_or_insert_with(|| format!("reading CI status: {e:#}"));
+            }
+        }
+    }
+}
+
+fn with_cause(msg: String, p: &PendingRelease) -> String {
+    match &p.unverified {
+        Some(cause) => format!("{msg} ({cause})"),
+        None => msg,
     }
 }
 
@@ -172,7 +201,7 @@ async fn repo_pending(
     let head = main_head(cfg, repo).await;
     let mut out = Vec::with_capacity(drafts.len());
     for (mut p, target) in drafts {
-        vet_draft(cfg, &mut p, target.as_deref(), head.as_deref()).await;
+        vet_draft(cfg, &mut p, target.as_deref(), &head).await;
         out.push(p);
     }
     Ok((releases, out))
@@ -199,8 +228,7 @@ struct RepoScan {
     pending: Vec<PendingRelease>,
 }
 
-async fn scan(cfg: &Config, org: &str, repo: Option<&str>) -> Result<(Vec<RepoScan>, Vec<String>)> {
-    let repos = target_repos(cfg, org, repo).await?;
+async fn scan(cfg: &Config, repos: Vec<String>) -> (Vec<RepoScan>, Vec<String>) {
     let fetched = bounded(repos, |repo| async move {
         let got = repo_pending(cfg, &repo).await;
         (repo, got)
@@ -218,7 +246,7 @@ async fn scan(cfg: &Config, org: &str, repo: Option<&str>) -> Result<(Vec<RepoSc
             Err(e) => notes.push(format!("{repo}: {e:#}")),
         }
     }
-    Ok((scans, notes))
+    (scans, notes)
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
@@ -245,7 +273,7 @@ pub struct PendingOutput {
 }
 
 pub async fn list_pending(cfg: &Config, org: &str, repo: Option<&str>) -> Result<PendingOutput> {
-    let (scans, notes) = scan(cfg, org, repo).await?;
+    let (scans, notes) = scan(cfg, target_repos(cfg, org, repo).await?).await;
     let mut releases: Vec<PendingRelease> = scans.into_iter().flat_map(|s| s.pending).collect();
     releases.sort_by(|a, b| {
         a.repo
@@ -292,9 +320,24 @@ pub struct PublishResult {
     pub published: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_sha: Option<String>,
 }
 
 impl PublishResult {
+    fn skip(&mut self, reason: String) {
+        self.action = PublishAction::Skip;
+        self.reason = Some(reason);
+    }
+
+    fn approval(&self) -> Option<ApprovedRelease> {
+        Some(ApprovedRelease {
+            repo: self.repo.clone(),
+            release_id: self.release_id,
+            target_sha: self.target_sha.clone()?,
+        })
+    }
+
     fn new(p: &PendingRelease, action: PublishAction, reason: Option<String>) -> Self {
         Self {
             repo: p.repo.clone(),
@@ -305,6 +348,7 @@ impl PublishResult {
             reason,
             published: false,
             error: None,
+            target_sha: p.target.clone(),
         }
     }
 }
@@ -355,16 +399,20 @@ pub fn select_publish(
                 _ if p.at_main_head != Some(true) => out.push(PublishResult::new(
                     p,
                     PublishAction::Skip,
-                    Some(format!(
-                        "target commit is not confirmed as the head of {MAIN}"
+                    Some(with_cause(
+                        format!("target commit is not confirmed as the head of {MAIN}"),
+                        p,
                     )),
                 )),
                 _ if p.ci_state.as_deref() != Some("success") => out.push(PublishResult::new(
                     p,
                     PublishAction::Skip,
-                    Some(format!(
-                        "CI on the target commit is {}, not success",
-                        p.ci_state.as_deref().unwrap_or("unknown")
+                    Some(with_cause(
+                        format!(
+                            "CI on the target commit is {}, not success",
+                            p.ci_state.as_deref().unwrap_or("unknown")
+                        ),
+                        p,
                     )),
                 )),
                 _ if !p.has_notes => out.push(PublishResult::new(
@@ -444,7 +492,25 @@ async fn publish_one(cfg: &Config, repo: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Re-reads the draft right before the PATCH so a retarget after vetting is caught.
 async fn apply(cfg: &Config, r: &mut PublishResult) {
+    let path = match repo_path(&r.repo) {
+        Ok(repo) => format!("{repo}/releases/{}", r.release_id),
+        Err(e) => return r.error = Some(format!("{e:#}")),
+    };
+    let current = match get_json::<types::Release>(cfg, &path).await {
+        Ok(current) => current,
+        Err(e) => return r.skip(format!("re-reading the draft before publishing: {e:#}")),
+    };
+    if !current.draft.unwrap_or(false) {
+        return r.skip("no longer a draft".into());
+    }
+    if current.target_commitish != r.target_sha {
+        return r.skip(format!(
+            "target changed to {} after it was vetted",
+            current.target_commitish.as_deref().unwrap_or("nothing")
+        ));
+    }
     match publish_one(cfg, &r.repo, r.release_id).await {
         Ok(()) => r.published = true,
         Err(e) => r.error = Some(format!("{e:#}")),
@@ -544,7 +610,7 @@ async fn await_stable(
             if let Some(mut p) = pending_of(&rc.repo, r)
                 .filter(|p| p.channel == ReleaseKind::Stable && p.tag == want)
             {
-                vet_draft(cfg, &mut p, r.target_commitish.as_deref(), head.as_deref()).await;
+                vet_draft(cfg, &mut p, r.target_commitish.as_deref(), &head).await;
                 let commit =
                     release_commit(cfg, &rc.repo, &p.tag, r.target_commitish.as_deref()).await;
                 candidates.push((p, commit));
@@ -595,6 +661,66 @@ pub struct PublishArgs {
     #[arg(long)]
     #[serde(default)]
     pub wait_secs: Option<u64>,
+    /// The drafts a dry run listed, as `owner/repo#id@sha`; execute publishes only
+    /// these and refuses without them. A dry run with them plans only these.
+    #[arg(long = "release", value_parser = parse_approved)]
+    #[serde(default)]
+    pub releases: Vec<ApprovedRelease>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovedRelease {
+    pub repo: String,
+    pub release_id: i64,
+    pub target_sha: String,
+}
+
+fn parse_approved(s: &str) -> std::result::Result<ApprovedRelease, String> {
+    let bad = || format!("expected owner/repo#id@sha, got {s:?}");
+    let (repo, rest) = s.split_once('#').ok_or_else(bad)?;
+    let (id, sha) = rest.split_once('@').ok_or_else(bad)?;
+    Ok(ApprovedRelease {
+        repo: repo.to_string(),
+        release_id: id.parse().map_err(|_| bad())?,
+        target_sha: sha.to_string(),
+    })
+}
+
+fn approved<'a>(list: &'a [ApprovedRelease], r: &PublishResult) -> Option<&'a ApprovedRelease> {
+    list.iter()
+        .find(|a| a.repo == r.repo && a.release_id == r.release_id)
+}
+
+/// Keeps only the approved drafts; one whose target moved since approval is skipped.
+fn bind_to_approved(
+    results: Vec<PublishResult>,
+    list: &[ApprovedRelease],
+    notes: &mut Vec<String>,
+) -> Vec<PublishResult> {
+    for a in list {
+        if !results
+            .iter()
+            .any(|r| r.repo == a.repo && r.release_id == a.release_id)
+        {
+            notes.push(format!("{}#{}: not a pending draft", a.repo, a.release_id));
+        }
+    }
+    results
+        .into_iter()
+        .filter_map(|mut r| {
+            let a = approved(list, &r)?;
+            if r.action == PublishAction::Publish && r.target_sha.as_deref() != Some(&a.target_sha)
+            {
+                r.skip(format!(
+                    "target is now {}, not the approved {}",
+                    r.target_sha.as_deref().unwrap_or("nothing"),
+                    a.target_sha
+                ));
+            }
+            Some(r)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -603,8 +729,18 @@ pub struct PublishOutput {
     pub dry_run: bool,
     pub plan: ExecutionPlan,
     pub results: Vec<PublishResult>,
+    /// The drafts to pass as `releases` to apply this plan.
+    pub releases: Vec<ApprovedRelease>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+fn approvals(results: &[PublishResult]) -> Vec<ApprovedRelease> {
+    results
+        .iter()
+        .filter(|r| r.action == PublishAction::Publish)
+        .filter_map(PublishResult::approval)
+        .collect()
 }
 
 pub async fn publish_pending(
@@ -614,17 +750,34 @@ pub async fn publish_pending(
     dry_run: bool,
     poll: Duration,
 ) -> Result<PublishOutput> {
+    if !dry_run && args.releases.is_empty() {
+        bail!("dry run first, then apply the listed releases");
+    }
     let org = args.org.as_deref().unwrap_or(DEFAULT_ORG);
-    let (scans, mut notes) = scan(cfg, org, args.repo.as_deref()).await?;
+    let repos = if args.releases.is_empty() {
+        target_repos(cfg, org, args.repo.as_deref()).await?
+    } else {
+        let mut repos: Vec<String> = args.releases.iter().map(|a| a.repo.clone()).collect();
+        repos.sort();
+        repos.dedup();
+        repos
+    };
+    let (scans, mut notes) = scan(cfg, repos).await;
     let mut results: Vec<PublishResult> = scans
         .iter()
         .flat_map(|s| select_publish(&s.releases, &s.pending, args.channel, args.tag.as_deref()))
         .collect();
-    let plan = publish_plan(tool, args, &scans, &results)?;
+    if !args.releases.is_empty() {
+        results = bind_to_approved(results, &args.releases, &mut notes);
+    }
+    let mut plan = publish_plan(tool, args, &results)?;
+    plan.how_to_execute =
+        format!("re-invoke {tool} without `dryRun`, passing `releases` from this output");
     if dry_run {
         return Ok(PublishOutput {
             dry_run: true,
             plan,
+            releases: approvals(&results),
             results,
             notes,
         });
@@ -664,7 +817,14 @@ pub async fn publish_pending(
                     PublishAction::Publish,
                     Some(format!("stable draft for {}", r.tag)),
                 );
-                apply(cfg, &mut f).await;
+                if approved(&args.releases, &f).map(|a| &a.target_sha) == f.target_sha.as_ref() {
+                    apply(cfg, &mut f).await;
+                } else {
+                    f.skip(format!(
+                        "stable draft for {} is not in the approved releases; dry run again to publish it",
+                        r.tag
+                    ));
+                }
                 followups.push(f);
             }
             Ok(Err(note)) => notes.push(format!("{}: {note}", r.repo)),
@@ -675,19 +835,10 @@ pub async fn publish_pending(
     Ok(PublishOutput {
         dry_run: false,
         plan,
+        releases: approvals(&results),
         results,
         notes,
     })
-}
-
-fn draft_target<'a>(scans: &'a [RepoScan], r: &PublishResult) -> &'a str {
-    scans
-        .iter()
-        .filter(|s| s.repo == r.repo)
-        .flat_map(|s| &s.releases)
-        .find(|rel| rel.id == Some(r.release_id))
-        .and_then(|rel| rel.target_commitish.as_deref())
-        .unwrap_or("unknown commit")
 }
 
 /// Skipped drafts are listed as `skip` changes, not plan refusals: a refusal
@@ -695,14 +846,13 @@ fn draft_target<'a>(scans: &'a [RepoScan], r: &PublishResult) -> &'a str {
 fn publish_plan(
     tool: &str,
     args: &PublishArgs,
-    scans: &[RepoScan],
     results: &[PublishResult],
 ) -> Result<ExecutionPlan> {
     let changes: Vec<PlannedChange> = results
         .iter()
         .map(|r| {
             let channel = format!("{:?}", r.channel).to_lowercase();
-            let target = draft_target(scans, r);
+            let target = r.target_sha.as_deref().unwrap_or("unknown commit");
             let (action, detail) = match r.action {
                 PublishAction::Publish => (
                     "publish-release",
@@ -1011,7 +1161,16 @@ mod tests {
                     } else {
                         releases.clone()
                     };
-                    (200, body)
+                    match url.rsplit_once("/releases/") {
+                        Some((_, id)) => {
+                            let list: Vec<plugin_toolkit::serde_json::Value> =
+                                plugin_toolkit::serde_json::from_str(&body).unwrap();
+                            list.into_iter()
+                                .find(|r| r["id"].as_i64() == id.parse().ok())
+                                .map_or((404, "{}".to_string()), |r| (200, r.to_string()))
+                        }
+                        None => (200, body),
+                    }
                 } else if (rc_tagged && url.contains("/tags/v1.1.0-rc.1"))
                     || url.contains("/branches/main")
                 {
@@ -1045,6 +1204,21 @@ mod tests {
             tag: None,
             wait,
             wait_secs: Some(5),
+            releases: Vec::new(),
+        }
+    }
+
+    fn approving(wait: bool, list: &[(i64, &str)]) -> PublishArgs {
+        PublishArgs {
+            releases: list
+                .iter()
+                .map(|(id, sha)| ApprovedRelease {
+                    repo: "o/r".into(),
+                    release_id: *id,
+                    target_sha: (*sha).into(),
+                })
+                .collect(),
+            ..args(wait)
         }
     }
 
@@ -1177,9 +1351,15 @@ mod tests {
                 false,
                 Box::new(move |cfg| {
                     Box::pin(async move {
-                        let out = publish_pending(&cfg, &args(false), "t", dry_run, Duration::ZERO)
-                            .await
-                            .unwrap();
+                        let out = publish_pending(
+                            &cfg,
+                            &approving(false, &[(1, SHA)]),
+                            "t",
+                            dry_run,
+                            Duration::ZERO,
+                        )
+                        .await
+                        .unwrap();
                         assert_eq!(out.results[0].action, PublishAction::Skip);
                         assert_eq!(out.plan.changes[0].action, "skip");
                     })
@@ -1189,13 +1369,104 @@ mod tests {
         }
     }
 
+    fn execute(args: PublishArgs) -> (PublishOutput, Vec<String>) {
+        let out = Arc::new(Mutex::new(None));
+        let slot = out.clone();
+        let calls = run_mock(true, move |cfg| {
+            Box::pin(async move {
+                let got = publish_pending(&cfg, &args, "t", false, Duration::ZERO).await;
+                *slot.lock().unwrap() = Some(got.unwrap());
+            })
+        });
+        let out = out.lock().unwrap().take().unwrap();
+        (out, calls)
+    }
+
+    fn patches(calls: &[String]) -> Vec<&String> {
+        calls.iter().filter(|c| c.starts_with("PATCH")).collect()
+    }
+
+    #[test]
+    fn execute_without_approved_releases_is_refused() {
+        let calls = run_mock(false, |cfg| {
+            Box::pin(async move {
+                let err = publish_pending(&cfg, &args(false), "t", false, Duration::ZERO)
+                    .await
+                    .unwrap_err();
+                assert!(err.to_string().contains("dry run first"), "{err}");
+            })
+        });
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    #[test]
+    fn dry_run_lists_the_releases_to_approve() {
+        run_mock(false, |cfg| {
+            Box::pin(async move {
+                let out = publish_pending(&cfg, &args(false), "t", true, Duration::ZERO)
+                    .await
+                    .unwrap();
+                assert_eq!(out.releases, approving(false, &[(1, SHA)]).releases);
+            })
+        });
+    }
+
+    #[test]
+    fn approved_draft_whose_target_changed_is_skipped() {
+        let other = "f".repeat(40);
+        let (out, calls) = execute(approving(false, &[(1, &other)]));
+        assert!(patches(&calls).is_empty(), "{calls:?}");
+        assert_eq!(out.results[0].action, PublishAction::Skip);
+        assert!(
+            out.results[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("approved")
+        );
+    }
+
+    #[test]
+    fn draft_outside_the_approved_list_is_never_published() {
+        let (out, calls) = execute(approving(false, &[(99, SHA)]));
+        assert!(patches(&calls).is_empty(), "{calls:?}");
+        assert!(out.results.is_empty());
+        assert!(out.notes[0].contains("o/r#99"), "{:?}", out.notes);
+    }
+
+    #[test]
+    fn unapproved_stable_follow_up_is_not_published() {
+        let (out, calls) = execute(approving(true, &[(1, SHA)]));
+        let patched = patches(&calls);
+        assert_eq!(patched.len(), 1, "{calls:?}");
+        assert!(patched[0].ends_with("/releases/1"));
+        assert_eq!(out.results[1].release_id, 5);
+        assert_eq!(out.results[1].action, PublishAction::Skip);
+        assert!(!out.results[1].published);
+    }
+
+    #[test]
+    fn unreadable_ci_puts_the_read_error_in_the_reason() {
+        let reason = skip_reason(|p| {
+            p.ci_state = None;
+            p.unverified = Some("reading CI status: HTTP 500".into());
+        });
+        assert!(reason.contains("HTTP 500"), "{reason}");
+    }
+
     #[test]
     fn execute_patches_the_selected_draft() {
         let calls = run_mock(false, |cfg| {
             Box::pin(async move {
-                let out = publish_pending(&cfg, &args(false), "t", false, Duration::ZERO)
-                    .await
-                    .unwrap();
+                let out = publish_pending(
+                    &cfg,
+                    &approving(false, &[(1, SHA)]),
+                    "t",
+                    false,
+                    Duration::ZERO,
+                )
+                .await
+                .unwrap();
                 assert!(!out.dry_run);
                 assert!(out.results[0].published);
             })
@@ -1209,9 +1480,15 @@ mod tests {
     fn wait_publishes_the_stable_draft_that_follows_an_rc() {
         let calls = run_mock(true, |cfg| {
             Box::pin(async move {
-                let out = publish_pending(&cfg, &args(true), "t", false, Duration::ZERO)
-                    .await
-                    .unwrap();
+                let out = publish_pending(
+                    &cfg,
+                    &approving(true, &[(1, SHA), (5, SHA)]),
+                    "t",
+                    false,
+                    Duration::ZERO,
+                )
+                .await
+                .unwrap();
                 assert_eq!(out.results.len(), 2, "{:?}", out.results);
                 assert_eq!(out.results[1].release_id, 5);
                 assert!(out.results[1].published);
