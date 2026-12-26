@@ -3,8 +3,8 @@
 //! gitea is a tools-only plugin: the generated `gitea.*` REST surface plus the
 //! hand-written `gitea.deploy` / `gitea.backup` / `gitea.restore` verbs and the
 //! endpoint-registry CRUD, plus a `notification_source` backend for release
-//! failures and stale drafts, and a `diagnostics` provider for storage
-//! pressure and a second one, `gitea-ci`, for open PRs with failing CI. Built on the typed [`Plugin`]
+//! failures and stale drafts, and one `gitea` `diagnostics` provider for
+//! storage pressure and open PRs with failing CI. Built on the typed [`Plugin`]
 //! builder.
 //!
 //! `gitea::link_anchor()` force-links the `gitea` **lib** crate so its
@@ -23,6 +23,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
             Box::new(gitea::release_watch::dispatcher),
         )
         .diagnostics(gitea::storage::GiteaDiagnostics)
-        .diagnostics(gitea::ci_failure::CiDiagnostics)
         .serve()
 }

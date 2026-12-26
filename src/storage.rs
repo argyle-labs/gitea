@@ -846,11 +846,20 @@ impl DiagnosticsProvider for GiteaDiagnostics {
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, anyhow::Result<Vec<Finding>>> {
-        Box::pin(async move { Ok(diagnose().await) })
+        Box::pin(async move {
+            let mut findings = diagnose().await;
+            findings.extend(crate::ci_failure::diagnose().await);
+            Ok(findings)
+        })
     }
 
     fn repair(&self, args: RepairArgs) -> BoxFuture<'_, anyhow::Result<RepairOutcome>> {
-        Box::pin(async move { Ok(repair(args).await) })
+        Box::pin(async move {
+            if crate::ci_failure::owns_finding(&args.repair_id) {
+                return Ok(crate::ci_failure::repair(&args));
+            }
+            Ok(repair(args).await)
+        })
     }
 }
 

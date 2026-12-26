@@ -3,8 +3,8 @@
 //! `gitea.ci.failure` resolves a PR, commit or run to its failed Actions jobs
 //! and returns each with its failed step, link and the error lines pulled from
 //! its log ([`crate::log_excerpt`]). `gitea.ci.log` pages one job's cleaned
-//! log. [`CiDiagnostics`] reports every open PR whose CI is failing as a
-//! `diagnostics` finding naming the failed checks and linking the first one;
+//! log. [`diagnose`] reports every open PR whose CI is failing as a
+//! finding of the plugin's one `gitea` diagnostics provider naming the failed checks and linking the first one;
 //! findings carry no log text.
 //!
 //! Every string a tool or finding returns passes through [`LogScrubber`] once,
@@ -13,10 +13,7 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use plugin_toolkit::contract::BoxFuture;
-use plugin_toolkit::contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
-};
+use plugin_toolkit::contract::diagnostics::{Finding, RepairArgs, RepairOutcome, Severity};
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::time::Timestamp;
 
@@ -26,7 +23,7 @@ use crate::generated::types;
 use crate::log_excerpt::{self, ErrorExcerpt, Extracted, LogPage, LogScrubber};
 use crate::runner::api::{self as runner_api, status_error_needing};
 
-const PROVIDER: &str = "gitea-ci";
+const PROVIDER: &str = "gitea";
 /// The token scope reading statuses, runs, jobs and logs needs.
 pub(crate) const READ_SCOPE: &str = "the read:repository scope";
 const RUNS_PAGE: i64 = 20;
@@ -652,7 +649,7 @@ async fn diagnose_endpoint(endpoint: &str, deadline: tokio::time::Instant) -> Ve
     out
 }
 
-async fn diagnose() -> Vec<Finding> {
+pub(crate) async fn diagnose() -> Vec<Finding> {
     let endpoints = match crate::tools::endpoint_db::list() {
         Ok(e) => e,
         Err(e) => {
@@ -672,29 +669,21 @@ async fn diagnose() -> Vec<Finding> {
     out
 }
 
-pub struct CiDiagnostics;
+/// True for findings this module produces, so the plugin's one diagnostics
+/// provider can route their repair here.
+pub(crate) fn owns_finding(id: &str) -> bool {
+    id.starts_with("pr-ci")
+}
 
-impl DiagnosticsProvider for CiDiagnostics {
-    fn name(&self) -> &str {
-        PROVIDER
-    }
-
-    fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, anyhow::Result<Vec<Finding>>> {
-        Box::pin(async move { Ok(diagnose().await) })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, anyhow::Result<RepairOutcome>> {
-        Box::pin(async move {
-            Ok(RepairOutcome {
-                id: args.repair_id.clone(),
-                provider: PROVIDER.to_string(),
-                ok: false,
-                message: format!(
-                    "gitea-ci has no repair '{}'; failing CI is fixed by a new push",
-                    args.repair_id
-                ),
-            })
-        })
+pub(crate) fn repair(args: &RepairArgs) -> RepairOutcome {
+    RepairOutcome {
+        id: args.repair_id.clone(),
+        provider: PROVIDER.to_string(),
+        ok: false,
+        message: format!(
+            "no repair '{}' for failing CI; it is fixed by a new push",
+            args.repair_id
+        ),
     }
 }
 
