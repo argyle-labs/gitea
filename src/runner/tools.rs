@@ -2294,6 +2294,7 @@ mod tests {
                 "gitea.admin.cron.exec",
                 json!({"endpoint": "e", "task": "cleanup_actions", "dry_run": true}),
             ),
+            ("gitea.release.publish", json!({"endpoint": "e"})),
         ] {
             for ctx in [&plain, &relayed] {
                 let err = plugin_toolkit::tool_registry::registered_tools()
