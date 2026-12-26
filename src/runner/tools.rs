@@ -64,7 +64,7 @@ fn default_scope() -> String {
 
 /// A dry run needs admin too: the plan reveals paths, accounts and tokens' scopes.
 fn guard(tool: &str, ctx: &ToolCtx) -> Result<()> {
-    require_caller_admin(tool, ctx.caller().as_ref())
+    require_admin(tool, ctx).map(drop)
 }
 
 async fn gitea_config(endpoint: &str) -> Result<Config> {
@@ -962,7 +962,7 @@ pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Res
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         summary,
         steps,
@@ -1065,7 +1065,7 @@ pub async fn gitea_runner_uninstall(
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         format!("uninstall runner '{}'", args.name),
         steps,
@@ -1183,7 +1183,7 @@ pub async fn gitea_runner_upgrade(args: RunnerUpgradeArgs, ctx: &ToolCtx) -> Res
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         summary,
         steps,
@@ -1302,7 +1302,7 @@ pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<Ru
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         summary,
         steps,
@@ -1398,7 +1398,7 @@ pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         format!(
             "drain runner '{}' (gitea id {runner_id}) and stop it; copy {} to the replacement system, then run gitea.runner.adopt there",
@@ -1753,7 +1753,7 @@ async fn adopt_in_place(tool: &str, args: &RunnerAdoptArgs, ctx: &ToolCtx) -> Re
         tool,
         args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &target_name,
         summary,
         takeover.steps,
@@ -1858,7 +1858,7 @@ async fn adopt_moved(
         tool,
         args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         format!(
             "adopt gitea runner id {} as '{}', then delete stale ids [{}]",
@@ -2219,10 +2219,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatched_dry_run_without_a_caller_is_refused_before_anything_runs() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+    async fn dispatched_dry_run_without_a_verified_caller_is_refused_before_anything_runs() {
+        let plain = plugin_toolkit::tool_manifest::minimal_ctx(
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );
+        let mut relayed = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        )
+        .with_auth(admin());
+        relayed.register_service(plugin_toolkit::contract::mesh_relay::RelayingPeer(
+            "peer".into(),
+        ));
         for (tool, args) in [
             (
                 "gitea.runner.upgrade",
@@ -2253,15 +2260,17 @@ mod tests {
                 json!({"endpoint": "e", "name": "r1", "registration": "/r", "dry_run": true}),
             ),
         ] {
-            let err = plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == tool)
-                .unwrap()
-                .run_json(args, &ctx)
-                .await
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("permission denied"), "{tool}: {err}");
+            for ctx in [&plain, &relayed] {
+                let err = plugin_toolkit::tool_registry::registered_tools()
+                    .iter()
+                    .find(|t| t.name() == tool)
+                    .unwrap()
+                    .run_json(args.clone(), ctx)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("permission denied"), "{tool}: {err}");
+            }
         }
     }
 

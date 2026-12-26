@@ -404,7 +404,7 @@ pub async fn gitea_actions_artifacts_prune(
 ) -> Result<ArtifactPruneOutput> {
     const TOOL: &str = "gitea.actions.artifacts.prune";
     // The plan lists every repo and artifact, so a dry run needs admin too.
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let deadline = Instant::now() + Duration::from_secs(PRUNE_SECS);
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let http = verified_client(&cfg)?;

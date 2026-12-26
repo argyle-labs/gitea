@@ -837,7 +837,7 @@ async fn ensure_team(
 )]
 pub async fn gitea_bot_create(args: BotCreateArgs, ctx: &ToolCtx) -> Result<BotCreateOutput> {
     const TOOL: &str = "gitea.bot.create";
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     validate_username(&args.username)?;
     validate_email(&args.email)?;
     let units = parse_units(&args.team_units)?;
@@ -954,7 +954,7 @@ pub struct TokenCreateOutput {
 )]
 pub async fn gitea_token_create(args: TokenCreateArgs, ctx: &ToolCtx) -> Result<TokenCreateOutput> {
     const TOOL: &str = "gitea.token.create";
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     validate_username(&args.username)?;
     validate_token_name(&args.token_name)?;
     validate_scopes(&args.scopes)?;

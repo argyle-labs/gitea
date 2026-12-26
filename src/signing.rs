@@ -864,7 +864,7 @@ fn read_ini(path: &str) -> Result<String> {
 pub async fn gitea_signing(args: SigningArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing";
     let budget = Budget::live();
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let host = LocalHost::current()?;
     // Everything before WriteIni must leave `reserve` for restart, verify and rollback.
     let pre = Instant::now() + budget.pre_limit();
@@ -1175,7 +1175,7 @@ pub struct SigningKeyArgs {
 pub async fn gitea_signing_key(args: SigningKeyArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing.key";
     let deadline = Instant::now() + Duration::from_secs(KEY_SECS);
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let host = LocalHost::current()?;
     let endpoint = args.endpoint.clone();
     blocking(left(deadline), "look up the endpoint", move || {
@@ -1280,7 +1280,7 @@ pub struct UpdateStyleOutput {
 )]
 pub async fn gitea_update_style(args: UpdateStyleArgs, ctx: &ToolCtx) -> Result<UpdateStyleOutput> {
     const TOOL: &str = "gitea.update_style";
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     validate_style(&args.style)?;
     let deadline =
         plugin_toolkit::time::Deadline::after(std::time::Duration::from_secs(UPDATE_STYLE_SECS));
@@ -1391,7 +1391,7 @@ pub fn signing_actions(config: &std::collections::BTreeMap<String, String>) -> V
     description = "Whether a signing key is configured and served, and which actions sign."
 )]
 pub async fn gitea_signing_status(args: SigningStatusArgs, ctx: &ToolCtx) -> Result<SigningStatus> {
-    require_caller_admin("gitea.signing.status", ctx.caller().as_ref())?;
+    require_admin("gitea.signing.status", ctx)?;
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let url = format!("{}/api/v1/signing-key.pub", instance_url(&cfg));
     let (public_key, served_error) = match fetch_public_key(&cfg, &url).await {

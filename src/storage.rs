@@ -381,7 +381,7 @@ pub struct StorageDetailArgs {
     description = "Actions artifact count and bytes per repo, disk usage of the host running Gitea, watermark pressure and the artifact retention check."
 )]
 pub async fn gitea_storage_detail(args: StorageDetailArgs, ctx: &ToolCtx) -> Result<StorageReport> {
-    require_caller_admin("gitea.storage.detail", ctx.caller().as_ref())?;
+    require_admin("gitea.storage.detail", ctx)?;
     Ok(scan(
         &args.endpoint,
         args.org.as_deref(),
@@ -433,7 +433,7 @@ pub async fn gitea_actions_artifacts_delete(
     ctx: &ToolCtx,
 ) -> Result<ArtifactPruneOutput> {
     const TOOL: &str = "gitea.actions.artifacts.delete";
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let deadline = deadline();
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let (repos, mut unreached) = org_repos(&cfg, args.org.as_deref(), deadline).await?;
@@ -560,7 +560,7 @@ pub struct CronExecOutput {
 )]
 pub async fn gitea_admin_cron_exec(args: CronExecArgs, ctx: &ToolCtx) -> Result<CronExecOutput> {
     const TOOL: &str = "gitea.admin.cron.exec";
-    require_caller_admin(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let task = args.task.as_str();
     let plan = ExecutionPlan::generic(TOOL, plugin_toolkit::serde_json::to_value(&args)?.into())
         .detailed(
@@ -696,7 +696,7 @@ pub async fn gitea_storage_remediate(
     args: StorageRemediateArgs,
     ctx: &ToolCtx,
 ) -> Result<StorageRemediateOutput> {
-    require_caller_admin("gitea.storage.remediate", ctx.caller().as_ref())?;
+    require_admin("gitea.storage.remediate", ctx)?;
     remediate(&args.endpoint, args.dry_run, Invoke::User).await
 }
 
