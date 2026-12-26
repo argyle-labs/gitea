@@ -1,0 +1,24 @@
+   Compiling orca-contract v0.2.1-rc.21 (/workspace/orca/projects/contract)
+   Compiling orca-openapi v0.2.1-rc.21 (/workspace/orca/projects/openapi)
+   Compiling orca-tool-registry v0.2.1-rc.21 (/workspace/orca/projects/tool-registry)
+   Compiling orca-service v0.2.1-rc.21 (/workspace/orca/projects/service)
+   Compiling orca-acquisition v0.2.1-rc.21 (/workspace/orca/projects/acquisition)
+   Compiling orca-macro-runtime v0.2.1-rc.21 (/workspace/orca/projects/macro-runtime)
+   Compiling orca-dispatch v0.2.1-rc.21 (/workspace/orca/projects/dispatch)
+   Compiling orca-secrets v0.2.1-rc.21 (/workspace/orca/projects/secrets)
+   Compiling orca-files v0.2.1-rc.21 (/workspace/orca/projects/files)
+   Compiling orca-identities v0.2.1-rc.21 (/workspace/orca/projects/identities)
+   Compiling orca-hosts v0.2.1-rc.21 (/workspace/orca/projects/hosts)
+   Compiling orca-notifications v0.2.1-rc.21 (/workspace/orca/projects/notifications)
+   Compiling orca-mcp v0.2.1-rc.21 (/workspace/orca/projects/mcp)
+   Compiling orca-dev v0.2.1-rc.21 (/workspace/orca/projects/dev)
+   Compiling orca-plugin-toolkit v0.2.1-rc.21 (/workspace/orca/projects/plugin-toolkit)
+   Compiling orca-auth v0.2.1-rc.21 (/workspace/orca/projects/auth)
+error[E0425]: cannot find function `register_bridged` in this scope
+   --> projects/plugin-toolkit/src/backend_def.rs:925:9
+    |
+925 |         register_bridged(&def, Arc::new(MockDeploy));
+    |         ^^^^^^^^^^^^^^^^ not found in this scope
+
+   Compiling orca-system v0.2.1-rc.21 (/workspace/orca/projects/system)
+For more information about this error, try `rustc --explain E0425`.

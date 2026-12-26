@@ -1,0 +1,11 @@
+2026-12-20T10:02:00.1000000Z ==> codegen drift
+2026-12-20T10:02:01.0000000Z diff --git a/assets/openapi.json b/assets/openapi.json
+2026-12-20T10:02:01.0000001Z index 1111111..2222222 100644
+2026-12-20T10:02:01.0000002Z --- a/assets/openapi.json
+2026-12-20T10:02:01.0000003Z +++ b/assets/openapi.json
+2026-12-20T10:02:01.0000004Z @@ -10,3 +10,4 @@
+2026-12-20T10:02:01.0000005Z      "title": "gitea",
+2026-12-20T10:02:01.0000006Z +    "x-new": true,
+2026-12-20T10:02:01.0000007Z      "version": "0.1.0"
+2026-12-20T10:02:01.0000008Z 
+2026-12-20T10:02:01.1000000Z ##[error]Process completed with exit code 1.

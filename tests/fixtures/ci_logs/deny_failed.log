@@ -1,0 +1,12 @@
+2026-12-20T10:01:00.1000000Z ==> cargo-deny
+2026-12-20T10:01:02.2000000Z [31merror[vulnerability][0m: Use-after-free in example-crate
+2026-12-20T10:01:02.2000001Z     ┌─ /workspace/argyle-labs/gitea/Cargo.lock:120:1
+2026-12-20T10:01:02.2000002Z     │
+2026-12-20T10:01:02.2000003Z 120 │ example-crate 0.3.1 registry+https://github.com/rust-lang/crates.io-index
+2026-12-20T10:01:02.2000004Z     │ -------------------------------------------------------------------------- security vulnerability
+2026-12-20T10:01:02.2000005Z     │
+2026-12-20T10:01:02.2000006Z     = ID: RUSTSEC-2026-0001
+2026-12-20T10:01:02.2000007Z     = Solution: Upgrade to >=0.3.2
+2026-12-20T10:01:02.2000008Z 
+2026-12-20T10:01:02.3000000Z advisories FAILED, bans ok, licenses ok, sources ok
+2026-12-20T10:01:02.4000000Z ##[error]Process completed with exit code 1.

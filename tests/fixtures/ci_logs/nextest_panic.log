@@ -1,0 +1,71 @@
+2026-12-23T15:47:33.2012339Z [32;1m        PASS[0m [   0.008s] (2191/8114) [35;1morca-files[0m [36mmarkdown::tests[0m[36m::[0m[34;1mstrips_bold_and_italic[0m
+2026-12-23T15:47:33.2028982Z [32;1m        PASS[0m [   0.008s] (2192/8114) [35;1morca-files[0m [36mmarkdown::tests[0m[36m::[0m[34;1mstrips_horizontal_rules[0m
+2026-12-23T15:47:33.2069911Z [32;1m        PASS[0m [   0.008s] (2193/8114) [35;1morca-files[0m [36mmarkdown::tests[0m[36m::[0m[34;1mstrips_images[0m
+2026-12-23T15:47:33.2073599Z [32;1m        PASS[0m [   0.006s] (2194/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1medit_file_rejects_duplicate_match[0m
+2026-12-23T15:47:33.2073897Z [32;1m        PASS[0m [   0.004s] (2195/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1medit_file_rejects_missing_string[0m
+2026-12-23T15:47:33.2100691Z [32;1m        PASS[0m [   0.011s] (2196/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1man_unparseable_config_is_refused_and_the_old_file_survives[0m
+2026-12-23T15:47:33.2101016Z [32;1m        PASS[0m [   0.011s] (2197/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1man_edit_cannot_break_a_config_that_parsed[0m
+2026-12-23T15:47:33.2116105Z [32;1m        PASS[0m [   0.011s] (2198/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1medit_file_applies_single_match[0m
+2026-12-23T15:47:33.2122874Z [32;1m        PASS[0m [   0.005s] (2199/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1mread_file_missing_returns_err[0m
+2026-12-23T15:47:33.2135926Z [32;1m        PASS[0m [   0.007s] (2200/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1mevery_guarded_format_is_actually_checked[0m
+2026-12-23T15:47:33.2174529Z [32;1m        PASS[0m [   0.018s] (2201/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1ma_valid_edit_still_applies[0m
+2026-12-23T15:47:33.2188666Z [32;1m        PASS[0m [   0.011s] (2202/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1mforcing_an_unparseable_config_works_and_says_so[0m
+2026-12-23T15:47:33.2188897Z [32;1m        PASS[0m [   0.009s] (2203/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1mwrite_file_creates_and_reads_back[0m
+2026-12-23T15:47:33.2211622Z [32;1m        PASS[0m [   0.010s] (2204/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1mwrite_file_creates_parent_dirs[0m
+2026-12-23T15:47:33.2212456Z [32;1m        PASS[0m [   0.004s] (2205/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mfs_entry_omits_none_size[0m
+2026-12-23T15:47:33.2224195Z [32;1m        PASS[0m [   0.003s] (2206/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mfs_search_hit_roundtrip[0m
+2026-12-23T15:47:33.2227936Z [32;1m        PASS[0m [   0.004s] (2207/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mfs_entry_serialization_shape[0m
+2026-12-23T15:47:33.2245889Z [32;1m        PASS[0m [   0.003s] (2208/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mfs_stat_output_serialization_shape[0m
+2026-12-23T15:47:33.2246254Z [32;1m        PASS[0m [   0.003s] (2209/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mfs_tree_node_omits_empty_optionals[0m
+2026-12-23T15:47:33.2339095Z [32;1m        PASS[0m [   0.024s] (2210/8114) [35;1morca-files[0m [36mops::tests[0m[36m::[0m[34;1mthe_guard_has_no_opinion_about_formats_it_cannot_parse[0m
+2026-12-23T15:47:33.2355323Z [32;1m        PASS[0m [   0.013s] (2211/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mlist_embedded_root_nonempty[0m
+2026-12-23T15:47:33.3226154Z [32;1m        PASS[0m [   0.109s] (2212/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mdot_dot_out_of_a_root_is_refused[0m
+2026-12-23T15:47:33.3318650Z [31;1m        FAIL[0m [   0.107s] (2213/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mlist_absolute_dir_sorted_with_sizes[0m
+2026-12-23T15:47:33.3319114Z [31;1m [0m [31;1mstdout[0m [31;1m───[0m
+2026-12-23T15:47:33.3319237Z 
+2026-12-23T15:47:33.3319312Z     running 1 test
+2026-12-23T15:47:33.3319397Z     test tests::list_absolute_dir_sorted_with_sizes ... FAILED
+2026-12-23T15:47:33.3319517Z 
+2026-12-23T15:47:33.3319597Z     failures:
+2026-12-23T15:47:33.3319702Z 
+2026-12-23T15:47:33.3319797Z     failures:
+2026-12-23T15:47:33.3319904Z         tests::list_absolute_dir_sorted_with_sizes
+2026-12-23T15:47:33.3319986Z 
+2026-12-23T15:47:33.3320082Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 107 filtered out; finished in 0.10s
+2026-12-23T15:47:33.3320197Z     [0m
+2026-12-23T15:47:33.3320307Z [31;1m [0m [31;1mstderr[0m [31;1m───[0m
+2026-12-23T15:47:33.3320394Z 
+2026-12-23T15:47:33.3320461Z     [0m[31;1mthread 'tests::list_absolute_dir_sorted_with_sizes' (56729) panicked at projects/files/src/lib.rs:551:66:[0m
+2026-12-23T15:47:33.3320583Z     [31;1mcalled `Result::unwrap()` on an `Err` value: forbidden: files: /tmp/orca-files-list-1798040853226766884-0x7d2e25e9f688/ is key material and cannot be accessed through files.*[0m
+2026-12-23T15:47:33.3320728Z 
+2026-12-23T15:47:33.3320787Z     Stack backtrace:
+2026-12-23T15:47:33.3320868Z        0: anyhow::error::<impl core::convert::From<E> for anyhow::Error>::from
+2026-12-23T15:47:33.3320974Z        1: <T as core::convert::Into<U>>::into
+2026-12-23T15:47:33.3321056Z        2: files::guard::deny_key_material_in
+2026-12-23T15:47:33.3321142Z        3: files::guard::deny_key_material
+2026-12-23T15:47:33.3321240Z        4: files::open_confined
+2026-12-23T15:47:33.3321309Z        5: files::list
+2026-12-23T15:47:33.3321372Z        6: files::tests::list_absolute_dir_sorted_with_sizes
+2026-12-23T15:47:33.3321445Z        7: files::tests::list_absolute_dir_sorted_with_sizes::{{closure}}
+2026-12-23T15:47:33.3321526Z        8: core::ops::function::FnOnce::call_once
+2026-12-23T15:47:33.3321606Z        9: test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>
+2026-12-23T15:47:33.3321718Z       10: test::run_test::{closure#0}
+2026-12-23T15:47:33.3321827Z       11: std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>
+2026-12-23T15:47:33.3321921Z       12: <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}
+2026-12-23T15:47:33.3322032Z       13: <std::sys::thread::unix::Thread>::new::thread_start
+2026-12-23T15:47:33.3322109Z       14: <unknown>
+2026-12-23T15:47:33.3322185Z       15: __clone
+2026-12-23T15:47:33.3322250Z     stack backtrace:
+2026-12-23T15:47:33.3322313Z        0: __rustc::rust_begin_unwind
+2026-12-23T15:47:33.3322383Z        1: core::panicking::panic_fmt
+2026-12-23T15:47:33.3322455Z        2: core::result::unwrap_failed
+2026-12-23T15:47:33.3322529Z        3: files::tests::list_absolute_dir_sorted_with_sizes
+2026-12-23T15:47:33.3322617Z        4: files::tests::list_absolute_dir_sorted_with_sizes::{{closure}}
+2026-12-23T15:47:33.3322706Z        5: core::ops::function::FnOnce::call_once
+2026-12-23T15:47:33.3322781Z     note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.[0m
+2026-12-23T15:47:33.3322967Z 
+2026-12-23T15:47:33.3378607Z [32;1m        PASS[0m [   0.006s] (2214/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mread_embedded_known_doc[0m
+2026-12-23T15:47:33.3446738Z [32;1m        PASS[0m [   0.007s] (2215/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mread_embedded_missing_errors[0m
+2026-12-23T15:47:33.3474087Z [31;1m        FAIL[0m [   0.113s] (2216/8114) [35;1morca-files[0m [36mtests[0m[36m::[0m[34;1mread_absolute_file_returns_contents[0m
+2026-12-23T15:47:33.3474502Z [31;1m [0m [31;1mstdout[0m [31;1m───[0m
+2026-12-23T15:47:33.3474638Z 

@@ -9,7 +9,7 @@ use plugin_toolkit::time::Timestamp;
 
 use crate::Config;
 use crate::generated::types;
-use crate::runner::api::{self as runner_api, status_error};
+use crate::runner::api::{self as runner_api, status_error, status_error_needing};
 use crate::runner::health::{DEFAULT_STALL_AFTER_SECS, GiteaRunnerView};
 
 /// Default for how long a job may run before it is reported as stuck.
@@ -696,7 +696,7 @@ async fn fetch_open_prs(
 }
 
 /// The head commit's statuses (one page) and Gitea's total count.
-async fn fetch_combined_status(
+pub(crate) async fn fetch_combined_status(
     cfg: &Config,
     repo: &str,
     sha: &str,
@@ -725,10 +725,11 @@ async fn fetch_combined_status(
         .await
         .map_err(|e| anyhow!("read CI status of {repo}@{sha}: {e}"))?;
     if !(200..300).contains(&status) {
-        return Err(status_error(
+        return Err(status_error_needing(
             &format!("CI status of {repo}@{sha}"),
             status,
-            &body,
+            &crate::ci_failure::scrubber(cfg).scrub(&body),
+            crate::ci_failure::READ_SCOPE,
         ));
     }
     Ok((plugin_toolkit::serde_json::from_str(&body)?, total))
