@@ -1,14 +1,14 @@
-    Checking orca-conversation v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/conversation)
-    Checking orca-system-plugins v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-plugins)
-    Checking orca-system-storage v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-storage)
-    Checking orca-system-ops v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-ops)
-    Checking orca-mesh v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/mesh)
-    Checking orca-system-services v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-services)
-    Checking orca-inventory v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/orca-inventory)
-    Checking orca-backup v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/backup)
-    Checking orca-system-lifecycle v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/system-lifecycle)
-    Checking orca-rollout v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/rollout)
-    Checking orca-views v0.2.1-rc.21 (/home/dev/code/argyle-labs/orca/.worktrees/utils-split/projects/views)
+    Checking orca-conversation v0.2.1-rc.21 (/workspace/orca/projects/conversation)
+    Checking orca-system-plugins v0.2.1-rc.21 (/workspace/orca/projects/system-plugins)
+    Checking orca-system-storage v0.2.1-rc.21 (/workspace/orca/projects/system-storage)
+    Checking orca-system-ops v0.2.1-rc.21 (/workspace/orca/projects/system-ops)
+    Checking orca-mesh v0.2.1-rc.21 (/workspace/orca/projects/mesh)
+    Checking orca-system-services v0.2.1-rc.21 (/workspace/orca/projects/system-services)
+    Checking orca-inventory v0.2.1-rc.21 (/workspace/orca/projects/orca-inventory)
+    Checking orca-backup v0.2.1-rc.21 (/workspace/orca/projects/backup)
+    Checking orca-system-lifecycle v0.2.1-rc.21 (/workspace/orca/projects/system-lifecycle)
+    Checking orca-rollout v0.2.1-rc.21 (/workspace/orca/projects/rollout)
+    Checking orca-views v0.2.1-rc.21 (/workspace/orca/projects/views)
     Finished `dev` profile [unoptimized] target(s) in 44.84s
 ==> dup-crates
 dup-crates: every duplicate is one orca already tracks in docs/dup-baseline.txt
@@ -129,7 +129,7 @@ npm error
 npm error aliases: clean-install, ic, install-clean, isntall-clean
 npm error
 npm error Run "npm help ci" for more info
-npm error A complete log of this run can be found in: /home/dev/.npm/_logs/2026-12-26T05_06_13_358Z-debug-0.log
+npm error A complete log of this run can be found in: /workspace/.npm/_logs/2026-12-26T05_06_13_358Z-debug-0.log
 ==> eslint:projects/eslint-config
 npm warn exec The following package was not found and will be installed: eslint@10.17.0
 

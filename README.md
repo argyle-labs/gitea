@@ -250,8 +250,11 @@ gitea.pr.list   --endpoint home --owner argyle-labs
 | `gitea.ci.failure` | for one of `--pr N`, `--sha SHA` or `--run ID` in `--repo owner/name`: each failed check with its run id, job id, job, failed step, link and the error lines from its log (up to 10 logs per call) |
 | `gitea.ci.log` | one page (`--offset`, `--limit` up to 2000 lines) of job `--job ID`'s log |
 
-Logs are cleaned of runner timestamps and ANSI colour and scrubbed of secrets
-(the endpoint token and anything the core scrubber recognises). Errors are
+Only a log's last 8 MiB are read (errors cluster at the end), requested as an
+HTTP suffix range; output then reports `truncated`. Logs are cleaned of runner
+timestamps and ANSI colour, and every returned string is scrubbed of secrets:
+the endpoint token, anything the core scrubber recognises, and `op://`
+references. The token needs the `read:repository` scope. Errors are
 picked by the rule table in `src/log_excerpt.rs`: rustc/clippy `error[...]` /
 `error:` blocks with their `-->` location, cargo-deny `error[...]` blocks and a
 `FAILED` summary line, `orca-lint: failed:` with the lines before it, test
@@ -265,8 +268,11 @@ gitea.ci.log     --endpoint home --repo argyle-labs/orca --job 44017 --offset 10
 ```
 
 The `gitea-ci` diagnostics provider reports each open PR with failing CI as
-`pr-ci:<endpoint>:<owner/repo>#<n>`: the failed checks, the first error as the
-cause, and a link to the failed job.
+`pr-ci:<endpoint>:<owner/repo>#<n>` with the failed check names and a link to
+the first failed job. Findings carry no log text; `gitea.ci.failure` (admin)
+returns the errors. A scan inspects up to 30 open PRs, 4 at a time, within a
+60-second budget; past it the findings are partial and a
+`pr-ci-deadline:<endpoint>` finding says so.
 
 ### Actions artifact retention — `gitea.actions.artifacts.prune`
 

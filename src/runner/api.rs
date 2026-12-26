@@ -11,10 +11,25 @@ use crate::Config;
 /// Turn a Gitea HTTP status into an actionable message. 401/403 almost always
 /// mean the endpoint token lacks the admin scope runner administration needs.
 pub(crate) fn status_error(what: &str, status: u16, body: &str) -> anyhow::Error {
+    status_error_needing(
+        what,
+        status,
+        body,
+        "admin scope (write:admin) to manage runners",
+    )
+}
+
+/// [`status_error`] for a call whose token needs `scope` rather than admin.
+pub(crate) fn status_error_needing(
+    what: &str,
+    status: u16,
+    body: &str,
+    scope: &str,
+) -> anyhow::Error {
     let hint = match status {
-        401 | 403 => " — the endpoint token needs admin scope (write:admin) to manage runners",
-        404 => " — not found",
-        _ => "",
+        401 | 403 => format!(" — the endpoint token needs {scope}"),
+        404 => " — not found".to_string(),
+        _ => String::new(),
     };
     let body: String = body.trim().chars().take(300).collect();
     anyhow!("{what}: HTTP {status}{hint}: {body}")

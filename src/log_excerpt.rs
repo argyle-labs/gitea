@@ -5,7 +5,7 @@
 //! lead-in before it, then the match and its [`Extent`]. `##[error]` /
 //! `::error::` blocks are kept only when no tool-specific rule matched, since
 //! they usually just say the step exited non-zero. Every emitted line is
-//! scrubbed.
+//! scrubbed, `op://` references included.
 
 use plugin_toolkit::Scrubber;
 use plugin_toolkit::prelude::*;
@@ -234,52 +234,123 @@ fn rule_for(line: &str) -> Option<&'static Rule> {
     RULES.iter().find(|r| r.trigger.matches(line))
 }
 
-fn block_end(lines: &[String], at: usize, extent: Extent) -> usize {
-    let last = match extent {
-        Extent::Line => at,
-        Extent::Lines(n) => at + n.saturating_sub(1),
-        Extent::UntilBlank => lines
-            .iter()
-            .enumerate()
-            .skip(at + 1)
-            .find(|(_, l)| l.trim().is_empty())
-            .map_or(lines.len().saturating_sub(1), |(i, _)| i.saturating_sub(1)),
-    };
-    last.min(at + MAX_BLOCK_LINES - 1)
-        .min(lines.len().saturating_sub(1))
+/// The longest lead-in any rule in [`RULES`] asks for.
+const MAX_BEFORE: usize = 6;
+
+/// The core scrubber plus 1Password `op://` references, which name where a
+/// secret is kept.
+pub struct LogScrubber(Scrubber);
+
+impl LogScrubber {
+    pub fn new(secrets: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self(Scrubber::new(secrets))
+    }
+
+    pub fn scrub(&self, text: &str) -> String {
+        redact_op_refs(&self.0.scrub(text))
+    }
+}
+
+fn redact_op_refs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("op://") {
+        out.push_str(rest.get(..at).unwrap_or_default());
+        out.push_str(plugin_toolkit::scrub::REDACTED);
+        let reference = rest.get(at..).unwrap_or_default();
+        let end = reference
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
+            .unwrap_or(reference.len());
+        rest = reference.get(end..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+struct Open {
+    kind: ErrorKind,
+    line: usize,
+    extent: Extent,
+    lines: Vec<String>,
+    /// Lines from the match on, excluding the lead-in.
+    taken: usize,
+}
+
+impl Open {
+    fn takes(&self, line: &str) -> bool {
+        self.taken < MAX_BLOCK_LINES
+            && match self.extent {
+                Extent::Line => false,
+                Extent::Lines(n) => self.taken < n,
+                Extent::UntilBlank => !line.trim().is_empty(),
+            }
+    }
+
+    fn into_excerpt(self, scrubber: &LogScrubber) -> ErrorExcerpt {
+        ErrorExcerpt {
+            kind: self.kind,
+            line: self.line,
+            text: scrubber.scrub(self.lines.join("\n").trim_end()),
+        }
+    }
 }
 
 /// The error blocks of a job log, bounded by [`MAX_BLOCKS`] and
-/// [`MAX_EXCERPT_CHARS`], each scrubbed.
-pub fn extract(log: &str, scrubber: &Scrubber) -> Extracted {
-    let lines: Vec<String> = log.lines().map(clean_line).collect();
+/// [`MAX_EXCERPT_CHARS`], each scrubbed. Reads the log one line at a time,
+/// holding only the lead-in window and the open block.
+pub fn extract(log: &str, scrubber: &LogScrubber) -> Extracted {
+    let mut recent: std::collections::VecDeque<String> =
+        std::collections::VecDeque::with_capacity(MAX_BEFORE);
+    let mut open: Option<Open> = None;
     let mut specific = Vec::new();
     let mut annotations = Vec::new();
-    let mut covered_to = 0;
-    for (i, line) in lines.iter().enumerate() {
-        if i < covered_to {
-            continue;
-        }
-        let Some(rule) = rule_for(line) else {
-            continue;
-        };
-        let Some(kind) = rule.kind else {
-            continue;
-        };
-        let start = i.saturating_sub(rule.before).max(covered_to);
-        let end = block_end(&lines, i, rule.extent);
-        covered_to = end + 1;
-        let text = lines.get(start..=end).unwrap_or_default().join("\n");
-        let excerpt = ErrorExcerpt {
-            kind,
-            line: i + 1,
-            text: scrubber.scrub(text.trim_end()),
-        };
-        if kind == ErrorKind::Actions {
-            annotations.push(excerpt);
+    let mut close = |block: Open, specific: &mut Vec<ErrorExcerpt>| {
+        if block.kind == ErrorKind::Actions {
+            if annotations.len() <= MAX_BLOCKS {
+                annotations.push(block.into_excerpt(scrubber));
+            }
         } else {
-            specific.push(excerpt);
+            specific.push(block.into_excerpt(scrubber));
         }
+    };
+    for (i, raw) in log.lines().enumerate() {
+        if specific.len() > MAX_BLOCKS {
+            break;
+        }
+        let line = clean_line(raw);
+        if let Some(block) = open.as_mut() {
+            if block.takes(&line) {
+                block.lines.push(line);
+                block.taken += 1;
+                continue;
+            }
+            if let Some(done) = open.take() {
+                close(done, &mut specific);
+            }
+        }
+        match rule_for(&line).and_then(|r| r.kind.map(|k| (r, k))) {
+            Some((rule, kind)) => {
+                let skip = recent.len().saturating_sub(rule.before);
+                let mut lines: Vec<String> = recent.drain(..).skip(skip).collect();
+                lines.push(line);
+                open = Some(Open {
+                    kind,
+                    line: i + 1,
+                    extent: rule.extent,
+                    lines,
+                    taken: 1,
+                });
+            }
+            None => {
+                if recent.len() == MAX_BEFORE {
+                    recent.pop_front();
+                }
+                recent.push_back(line);
+            }
+        }
+    }
+    if let Some(done) = open {
+        close(done, &mut specific);
     }
     let found = if specific.is_empty() {
         annotations
@@ -325,8 +396,9 @@ pub struct LogPage {
 }
 
 /// One page of the cleaned, scrubbed log. `limit` is clamped to
-/// 1..=[`MAX_PAGE_LINES`] and each line to a fixed length.
-pub fn page(log: &str, offset: usize, limit: Option<usize>, scrubber: &Scrubber) -> LogPage {
+/// 1..=[`MAX_PAGE_LINES`] and each line to a fixed length; only the page's
+/// lines are cleaned.
+pub fn page(log: &str, offset: usize, limit: Option<usize>, scrubber: &LogScrubber) -> LogPage {
     let limit = limit.unwrap_or(DEFAULT_PAGE_LINES).clamp(1, MAX_PAGE_LINES);
     let total_lines = log.lines().count();
     let lines = log
@@ -350,7 +422,6 @@ pub fn page(log: &str, offset: usize, limit: Option<usize>, scrubber: &Scrubber)
         next_offset: (end < total_lines).then_some(end),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,8 +434,8 @@ mod tests {
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
     }
 
-    fn none() -> Scrubber {
-        Scrubber::new(Vec::<String>::new())
+    fn none() -> LogScrubber {
+        LogScrubber::new(Vec::<String>::new())
     }
 
     fn kinds(x: &Extracted) -> Vec<ErrorKind> {
@@ -503,10 +574,39 @@ mod tests {
         let log = (0..MAX_BLOCKS + 3)
             .map(|i| format!("error: auth {i} failed with {secret}\n\n"))
             .collect::<String>();
-        let x = extract(&log, &Scrubber::new([secret]));
+        let x = extract(&log, &LogScrubber::new([secret]));
         assert_eq!(x.errors.len(), MAX_BLOCKS);
         assert!(x.truncated);
         assert!(x.errors.iter().all(|e| !e.text.contains(secret)));
+    }
+
+    const ENV_SECRETS: [&str; 3] = [
+        "gta4f9c2e8b1d7a6035e9c1b2a3d4e5f607",
+        "Sup3rS3cretPassw0rd42",
+        "op://vault/item/private-key",
+    ];
+
+    #[test]
+    fn env_dump_is_scrubbed_in_excerpts_and_pages() {
+        let log = fixture("env_dump.log");
+        let x = extract(&log, &none());
+        let text = &x.errors[0].text;
+        assert!(text.contains("SIGNING_KEY="));
+        let paged = page(&log, 0, None, &none()).lines.join("\n");
+        assert!(paged.contains("REGION=garage"));
+        for secret in ENV_SECRETS {
+            assert!(!text.contains(secret), "{secret} in excerpt: {text}");
+            assert!(!paged.contains(secret), "{secret} in page: {paged}");
+        }
+    }
+
+    #[test]
+    fn op_references_are_redacted() {
+        assert_eq!(
+            redact_op_refs("key \"op://v/i/f\" and op://a/b end"),
+            "key \"***\" and *** end"
+        );
+        assert_eq!(redact_op_refs("nothing here"), "nothing here");
     }
 
     #[test]
@@ -514,7 +614,7 @@ mod tests {
         let log = (0..5)
             .map(|i| format!("2026-12-20T10:00:00.0000000Z line {i} tok-abcdefghijklmnop\n"))
             .collect::<String>();
-        let s = Scrubber::new(["tok-abcdefghijklmnop"]);
+        let s = LogScrubber::new(["tok-abcdefghijklmnop"]);
         let first = page(&log, 0, Some(2), &s);
         assert_eq!(first.total_lines, 5);
         assert_eq!(first.next_offset, Some(2));
