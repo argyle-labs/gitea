@@ -11,12 +11,12 @@ fn main() {
 
     // Gitea returns bodies directly (no `{"data": …}` envelope like PVE), speaks
     // real JSON booleans/numbers, and its converted spec is clean OpenAPI 3.0 —
-    // so no unwrapper and no lenient deserializers are needed.
+    // so no envelope key and no lenient deserializers are needed.
     plugin_toolkit_build::openapi::generate_all_with_options(
         &specs_dir,
         "gitea",
         plugin_toolkit_build::openapi::CodegenOptions {
-            unwrapper: None,
+            envelope_key: None,
             lenient_booleans: false,
             lenient_numbers: false,
         },
