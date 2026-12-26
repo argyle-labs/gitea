@@ -7,7 +7,7 @@
 //! because the central gate can only return a generic plan while these verbs
 //! can say exactly which files, commands and API calls they would run.
 //! Opting out of the central gate also opts out of the role check orca runs
-//! inside it, so [`authorize_execute`] replaces it: the call, dry run
+//! inside it, so [`require_caller_admin`] replaces it: the call, dry run
 //! included, is refused unless it carries an admin caller identity. With
 //! `dry_run: true` a verb returns its `ExecutionPlan` and touches nothing.
 
@@ -62,25 +62,9 @@ fn default_scope() -> String {
     "instance".to_string()
 }
 
-/// Fail closed: applying changes needs an identified admin caller. A call
-/// with no caller identity is refused, never assumed trusted.
-pub fn authorize_execute(tool: &str, caller: Option<&CallerIdentity>) -> Result<()> {
-    match caller {
-        Some(c) if c.role == "admin" => Ok(()),
-        Some(c) => bail!(
-            "{tool}: requires role 'admin'; caller '{}' has '{}'",
-            c.username,
-            c.role
-        ),
-        None => bail!(
-            "{tool}: refused: the call carries no caller identity, so admin cannot be verified"
-        ),
-    }
-}
-
 /// A dry run needs admin too: the plan reveals paths, accounts and tokens' scopes.
 fn guard(tool: &str, ctx: &ToolCtx) -> Result<()> {
-    authorize_execute(tool, ctx.caller().as_ref())
+    require_admin(tool, ctx).map(drop)
 }
 
 async fn gitea_config(endpoint: &str) -> Result<Config> {
@@ -301,7 +285,7 @@ async fn plan_or_apply<A: Serialize>(
             ExecutionPlan::generic(tool, inputs.into()).detailed(summary, changes),
         ));
     }
-    authorize_execute(tool, caller)?;
+    require_caller_admin(tool, caller)?;
     if let Some(why) = blocker {
         bail!("{tool}: refusing to execute: {why}");
     }
@@ -978,7 +962,7 @@ pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Res
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         summary,
         steps,
@@ -1081,7 +1065,7 @@ pub async fn gitea_runner_uninstall(
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         format!("uninstall runner '{}'", args.name),
         steps,
@@ -1199,7 +1183,7 @@ pub async fn gitea_runner_upgrade(args: RunnerUpgradeArgs, ctx: &ToolCtx) -> Res
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         summary,
         steps,
@@ -1318,7 +1302,7 @@ pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<Ru
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         summary,
         steps,
@@ -1414,7 +1398,7 @@ pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<
         TOOL,
         &args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         format!(
             "drain runner '{}' (gitea id {runner_id}) and stop it; copy {} to the replacement system, then run gitea.runner.adopt there",
@@ -1769,7 +1753,7 @@ async fn adopt_in_place(tool: &str, args: &RunnerAdoptArgs, ctx: &ToolCtx) -> Re
         tool,
         args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &target_name,
         summary,
         takeover.steps,
@@ -1874,7 +1858,7 @@ async fn adopt_moved(
         tool,
         args,
         !args.dry_run,
-        ctx.caller().as_ref(),
+        ctx.relay_caller().as_ref(),
         &args.name,
         format!(
             "adopt gitea runner id {} as '{}', then delete stale ids [{}]",
@@ -2234,25 +2218,18 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn execute_needs_an_admin_caller() {
-        assert!(authorize_execute("t", Some(&admin())).is_ok());
-        let none = authorize_execute("t", None).unwrap_err().to_string();
-        assert!(none.contains("no caller identity"), "{none}");
-        let mut reader = admin();
-        reader.role = "read".into();
-        reader.can_mutate = true;
-        let err = authorize_execute("t", Some(&reader))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("requires role 'admin'"), "{err}");
-    }
-
     #[tokio::test]
-    async fn dispatched_dry_run_without_a_caller_is_refused_before_anything_runs() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
+    async fn dispatched_dry_run_without_a_verified_caller_is_refused_before_anything_runs() {
+        let plain = plugin_toolkit::tool_manifest::minimal_ctx(
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );
+        let mut relayed = plugin_toolkit::tool_manifest::minimal_ctx(
+            plugin_toolkit::contract::config::OrcaEnv::default(),
+        )
+        .with_auth(admin());
+        relayed.register_service(plugin_toolkit::contract::mesh_relay::RelayingPeer(
+            "peer".into(),
+        ));
         for (tool, args) in [
             (
                 "gitea.runner.upgrade",
@@ -2282,22 +2259,60 @@ mod tests {
                 "gitea.runner.adopt",
                 json!({"endpoint": "e", "name": "r1", "registration": "/r", "dry_run": true}),
             ),
+            ("gitea.signing", json!({"endpoint": "e", "dry_run": true})),
+            (
+                "gitea.signing.key",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            ("gitea.signing.status", json!({"endpoint": "e"})),
+            (
+                "gitea.update_style",
+                json!({"endpoint": "e", "style": "s", "dry_run": true}),
+            ),
+            (
+                "gitea.bot.create",
+                json!({"endpoint": "e", "username": "u", "email": "u@e", "dry_run": true}),
+            ),
+            (
+                "gitea.token.create",
+                json!({"endpoint": "e", "username": "u", "token_name": "t", "scopes": [], "dry_run": true}),
+            ),
+            ("gitea.storage.detail", json!({"endpoint": "e"})),
+            (
+                "gitea.storage.remediate",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            (
+                "gitea.actions.artifacts.prune",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            (
+                "gitea.actions.artifacts.delete",
+                json!({"endpoint": "e", "dry_run": true}),
+            ),
+            (
+                "gitea.admin.cron.exec",
+                json!({"endpoint": "e", "task": "cleanup_actions", "dry_run": true}),
+            ),
+            ("gitea.release.publish", json!({"endpoint": "e"})),
         ] {
-            let err = plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == tool)
-                .unwrap()
-                .run_json(args, &ctx)
-                .await
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("no caller identity"), "{tool}: {err}");
+            for ctx in [&plain, &relayed] {
+                let err = plugin_toolkit::tool_registry::registered_tools()
+                    .iter()
+                    .find(|t| t.name() == tool)
+                    .unwrap()
+                    .run_json(args.clone(), ctx)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("permission denied"), "{tool}: {err}");
+            }
         }
     }
 
     // orca's derive marks every write-shaped verb a data mutation, so a
     // `can_mutate` non-admin could pass orca's surface check; the plugin's own
-    // check is what refuses them (`execute_needs_an_admin_caller`).
+    // check is what refuses them (`require_caller_admin`).
     #[test]
     fn mutating_verbs_require_admin() {
         for verb in ["install", "uninstall", "upgrade", "heal", "drain", "adopt"] {
@@ -2587,7 +2602,7 @@ mod tests {
         .await
         .unwrap_err()
         .to_string();
-        assert!(err.contains("no caller identity"), "{err}");
+        assert!(err.contains("permission denied"), "{err}");
     }
 
     #[tokio::test]

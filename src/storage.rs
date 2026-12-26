@@ -19,7 +19,6 @@ use crate::artifacts::{
     delete_artifacts, delete_changes, list_stale, repo_page, run_cron,
 };
 use crate::runner::api::verified_client;
-use crate::runner::tools::authorize_execute;
 use crate::tools::GiteaEndpoint;
 
 const BUDGET_SECS: u64 = 25;
@@ -382,7 +381,7 @@ pub struct StorageDetailArgs {
     description = "Actions artifact count and bytes per repo, disk usage of the host running Gitea, watermark pressure and the artifact retention check."
 )]
 pub async fn gitea_storage_detail(args: StorageDetailArgs, ctx: &ToolCtx) -> Result<StorageReport> {
-    authorize_execute("gitea.storage.detail", ctx.caller().as_ref())?;
+    require_admin("gitea.storage.detail", ctx)?;
     Ok(scan(
         &args.endpoint,
         args.org.as_deref(),
@@ -434,7 +433,7 @@ pub async fn gitea_actions_artifacts_delete(
     ctx: &ToolCtx,
 ) -> Result<ArtifactPruneOutput> {
     const TOOL: &str = "gitea.actions.artifacts.delete";
-    authorize_execute(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let deadline = deadline();
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let (repos, mut unreached) = org_repos(&cfg, args.org.as_deref(), deadline).await?;
@@ -561,7 +560,7 @@ pub struct CronExecOutput {
 )]
 pub async fn gitea_admin_cron_exec(args: CronExecArgs, ctx: &ToolCtx) -> Result<CronExecOutput> {
     const TOOL: &str = "gitea.admin.cron.exec";
-    authorize_execute(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let task = args.task.as_str();
     let plan = ExecutionPlan::generic(TOOL, plugin_toolkit::serde_json::to_value(&args)?.into())
         .detailed(
@@ -697,7 +696,7 @@ pub async fn gitea_storage_remediate(
     args: StorageRemediateArgs,
     ctx: &ToolCtx,
 ) -> Result<StorageRemediateOutput> {
-    authorize_execute("gitea.storage.remediate", ctx.caller().as_ref())?;
+    require_admin("gitea.storage.remediate", ctx)?;
     remediate(&args.endpoint, args.dry_run, Invoke::User).await
 }
 
@@ -1163,7 +1162,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("caller identity"), "{tool}: {err}");
+            assert!(err.contains("permission denied"), "{tool}: {err}");
         }
     }
 }

@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use crate::Config;
 use crate::generated::types::ActionArtifact;
 use crate::runner::api::{status_error, verified_client, verified_generated_client};
-use crate::runner::tools::authorize_execute;
 use crate::signing::left;
 
 /// Total budget of one call, under orca's 35s plugin-call timeout.
@@ -405,7 +404,7 @@ pub async fn gitea_actions_artifacts_prune(
 ) -> Result<ArtifactPruneOutput> {
     const TOOL: &str = "gitea.actions.artifacts.prune";
     // The plan lists every repo and artifact, so a dry run needs admin too.
-    authorize_execute(TOOL, ctx.caller().as_ref())?;
+    require_admin(TOOL, ctx)?;
     let deadline = Instant::now() + Duration::from_secs(PRUNE_SECS);
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let http = verified_client(&cfg)?;
@@ -671,6 +670,6 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("caller identity"), "{err}");
+        assert!(err.contains("permission denied"), "{err}");
     }
 }

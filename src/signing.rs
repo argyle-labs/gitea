@@ -23,7 +23,6 @@ use crate::runner::api::{instance_url, verified_client};
 use crate::runner::exec::{chown, write_atomic};
 use crate::runner::host::{LocalHost, lookup_user};
 use crate::runner::layout::Init;
-use crate::runner::tools::authorize_execute;
 
 pub const SECTION: &str = "repository.signing";
 const DEFAULT_APP_INI: &str = "/etc/gitea/app.ini";
@@ -52,12 +51,6 @@ const RUN_KEY_FIRST: &str = "run `gitea.signing.key` first";
 
 fn secret_name(endpoint: &str) -> Result<String> {
     plugin_toolkit::secrets::scoped_name("gitea", endpoint, "signing_key").map(|r| r.to_string())
-}
-
-/// A verb that needs admin to execute needs it to dry-run too: the plan
-/// reveals paths, the service account and the repo list.
-fn require_admin(tool: &str, ctx: &ToolCtx) -> Result<()> {
-    authorize_execute(tool, ctx.caller().as_ref())
 }
 
 // ── app.ini ─────────────────────────────────────────────────────────────────
@@ -1883,7 +1876,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-            assert!(err.contains("no caller identity"), "{err}");
+            assert!(err.contains("permission denied"), "{err}");
             let err = plugin_toolkit::tool_registry::registered_tools()
 .iter()
 .find(|t| t.name() == "gitea.signing.key")
@@ -1892,7 +1885,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-            assert!(err.contains("no caller identity"), "{err}");
+            assert!(err.contains("permission denied"), "{err}");
             let err = plugin_toolkit::tool_registry::registered_tools()
                 .iter()
                 .find(|t| t.name() == "gitea.update_style")
@@ -1904,7 +1897,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("no caller identity"), "{err}");
+            assert!(err.contains("permission denied"), "{err}");
         }
         let err = plugin_toolkit::tool_registry::registered_tools()
             .iter()
@@ -1914,7 +1907,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("no caller identity"), "{err}");
+        assert!(err.contains("permission denied"), "{err}");
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
         assert!(!dir.join("k").exists());
         std::fs::remove_dir_all(&dir).ok();

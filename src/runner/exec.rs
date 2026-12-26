@@ -209,10 +209,6 @@ pub(crate) fn chown(path: &Path, uid: Option<u32>, gid: u32, recursive: bool) ->
     Ok(())
 }
 
-fn scrub(text: &str, secret: &str) -> String {
-    plugin_toolkit::scrub::redact_values(text, &[secret])
-}
-
 /// `act_runner register` argv. Takes no token: it travels only in
 /// `GITEA_RUNNER_REGISTRATION_TOKEN`, so it is never visible in `ps`.
 fn register_argv(
@@ -455,7 +451,11 @@ impl Executor<'_> {
                     bail!(
                         "act_runner register exited {:?}: {}",
                         out.code,
-                        scrub(&format!("{} {}", out.stderr, out.stdout), &token).trim()
+                        plugin_toolkit::scrub::redact_values(
+                            &format!("{} {}", out.stderr, out.stdout),
+                            &[&token]
+                        )
+                        .trim()
                     );
                 }
                 Ok(Some(format!("registered {name} ({})", scope.label())))
@@ -838,14 +838,6 @@ mod tests {
         assert!(argv.iter().all(|a| !a.contains(token)));
         assert!(!argv.iter().any(|a| a.starts_with("--token")));
         assert_eq!(argv[1], "register");
-    }
-
-    #[test]
-    fn scrub_redacts_the_token() {
-        assert_eq!(
-            scrub("bad token abc123", "abc123"),
-            format!("bad token {}", plugin_toolkit::scrub::REDACTED)
-        );
     }
 
     #[tokio::test]
