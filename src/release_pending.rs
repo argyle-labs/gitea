@@ -51,6 +51,10 @@ pub struct PendingRelease {
     pub created_at: Option<Timestamp>,
     /// `None` when main's head or the tag's commit could not be read.
     pub at_main_head: Option<bool>,
+    /// Combined CI state of the target commit; `None` when it could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ci_state: Option<String>,
+    pub has_notes: bool,
 }
 
 /// Every release of a repo, drafts and published, newest first as Gitea returns them.
@@ -80,6 +84,8 @@ fn pending_of(repo: &str, r: &types::Release) -> Option<PendingRelease> {
         release_id: r.id?,
         created_at: real_time(r.created_at.as_ref()),
         at_main_head: None,
+        ci_state: None,
+        has_notes: r.body.as_deref().is_some_and(|b| !b.trim().is_empty()),
     })
 }
 
@@ -113,6 +119,39 @@ async fn tag_commit(cfg: &Config, repo: &str, tag: &str, target: Option<&str>) -
     }
 }
 
+async fn ci_state(cfg: &Config, repo: &str, sha: &str) -> Option<String> {
+    let path = format!(
+        "{}/commits/{}/status",
+        repo_path(repo).ok()?,
+        plugin_toolkit::url::encode(sha)
+    );
+    get_json::<crate::ci::RawCombinedStatus>(cfg, &path)
+        .await
+        .ok()?
+        .state
+}
+
+async fn main_head(cfg: &Config, repo: &str) -> Option<String> {
+    let path = format!("{}/branches/{MAIN}", repo_path(repo).ok()?);
+    get_json::<RawBranch>(cfg, &path)
+        .await
+        .ok()
+        .map(|b| b.commit.id)
+}
+
+/// Fill in the facts `select_publish` gates on: head of main and CI state.
+async fn vet_draft(cfg: &Config, p: &mut PendingRelease, target: Option<&str>, head: Option<&str>) {
+    let Some(commit) = tag_commit(cfg, &p.repo, &p.tag, target).await else {
+        return;
+    };
+    if let Some(head) = head {
+        p.at_main_head = points_at_head(&commit, head);
+    }
+    if is_sha(&commit) {
+        p.ci_state = ci_state(cfg, &p.repo, &commit).await;
+    }
+}
+
 /// A branch target names no commit until publish, so whether it is at head is unknown.
 pub fn points_at_head(commit: &str, head: &str) -> Option<bool> {
     is_sha(commit).then(|| commit == head)
@@ -130,17 +169,10 @@ async fn repo_pending(
     if drafts.is_empty() {
         return Ok((releases, vec![]));
     }
-    let head = get_json::<RawBranch>(cfg, &format!("{}/branches/{MAIN}", repo_path(repo)?))
-        .await
-        .ok()
-        .map(|b| b.commit.id);
+    let head = main_head(cfg, repo).await;
     let mut out = Vec::with_capacity(drafts.len());
     for (mut p, target) in drafts {
-        if let Some(head) = &head {
-            p.at_main_head = tag_commit(cfg, repo, &p.tag, target.as_deref())
-                .await
-                .and_then(|c| points_at_head(&c, head));
-        }
+        vet_draft(cfg, &mut p, target.as_deref(), head.as_deref()).await;
         out.push(p);
     }
     Ok((releases, out))
@@ -320,6 +352,26 @@ pub fn select_publish(
                     PublishAction::Skip,
                     Some("draft must target a commit SHA, not a branch".into()),
                 )),
+                _ if p.at_main_head != Some(true) => out.push(PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some(format!(
+                        "target commit is not confirmed as the head of {MAIN}"
+                    )),
+                )),
+                _ if p.ci_state.as_deref() != Some("success") => out.push(PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some(format!(
+                        "CI on the target commit is {}, not success",
+                        p.ci_state.as_deref().unwrap_or("unknown")
+                    )),
+                )),
+                _ if !p.has_notes => out.push(PublishResult::new(
+                    p,
+                    PublishAction::Skip,
+                    Some("release notes are empty".into()),
+                )),
                 Some(v) => drafts.push((v, p)),
                 None => out.push(PublishResult::new(
                     p,
@@ -486,11 +538,13 @@ async fn await_stable(
     };
     loop {
         let releases = all_releases(cfg, &rc.repo).await?;
+        let head = main_head(cfg, &rc.repo).await;
         let mut candidates = Vec::new();
         for r in &releases {
-            if let Some(p) = pending_of(&rc.repo, r)
+            if let Some(mut p) = pending_of(&rc.repo, r)
                 .filter(|p| p.channel == ReleaseKind::Stable && p.tag == want)
             {
+                vet_draft(cfg, &mut p, r.target_commitish.as_deref(), head.as_deref()).await;
                 let commit =
                     release_commit(cfg, &rc.repo, &p.tag, r.target_commitish.as_deref()).await;
                 candidates.push((p, commit));
@@ -703,7 +757,7 @@ mod tests {
     fn rel(id: i64, tag: &str, draft: bool, pre: bool, created: &str) -> types::Release {
         plugin_toolkit::serde_json::from_value(json!({
             "id": id, "tag_name": tag, "draft": draft, "prerelease": pre,
-            "created_at": created, "target_commitish": SHA,
+            "created_at": created, "target_commitish": SHA, "body": "notes",
         }))
         .unwrap()
     }
@@ -714,6 +768,11 @@ mod tests {
         releases
             .iter()
             .filter_map(|r| pending_of(repo, r))
+            .map(|mut p| {
+                p.at_main_head = Some(true);
+                p.ci_state = Some("success".into());
+                p
+            })
             .collect()
     }
 
@@ -903,9 +962,11 @@ mod tests {
     }
 
     const RELEASES: &str = r#"[
-        {"id":1,"tag_name":"v1.1.0-rc.1","draft":true,"prerelease":true,"created_at":"2026-12-02T00:00:00Z","target_commitish":"0123456789abcdef0123456789abcdef01234567"},
+        {"id":1,"tag_name":"v1.1.0-rc.1","draft":true,"prerelease":true,"created_at":"2026-12-02T00:00:00Z","target_commitish":"0123456789abcdef0123456789abcdef01234567","body":"notes"},
         {"id":2,"tag_name":"v1.0.0","draft":false,"prerelease":false,"created_at":"2026-11-01T00:00:00Z"}
     ]"#;
+
+    const CI_GREEN: &str = r#"{"state":"success"}"#;
 
     type MockBody =
         Box<dyn FnOnce(Config) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>;
@@ -916,6 +977,7 @@ mod tests {
     ) -> Vec<String> {
         run_mock_with(
             RELEASES.to_string(),
+            CI_GREEN.into(),
             true,
             stable_after_publish,
             Box::new(f),
@@ -924,6 +986,7 @@ mod tests {
 
     fn run_mock_with(
         releases: String,
+        ci: String,
         rc_tagged: bool,
         stable_after_publish: bool,
         f: MockBody,
@@ -940,9 +1003,11 @@ mod tests {
                 seen.lock().unwrap().push(format!("{method} {url}"));
                 let (status, body) = if method == "PATCH" {
                     (200, "{}".to_string())
+                } else if url.contains("/commits/") {
+                    (200, ci.clone())
                 } else if url.contains("/releases") {
                     let body = if stable_after_publish && published {
-                        r#"[{"id":5,"tag_name":"v1.1.0","draft":true,"prerelease":false,"created_at":"2026-12-02T01:00:00Z","target_commitish":"0123456789abcdef0123456789abcdef01234567"}]"#.to_string()
+                        r#"[{"id":5,"tag_name":"v1.1.0","draft":true,"prerelease":false,"created_at":"2026-12-02T01:00:00Z","target_commitish":"0123456789abcdef0123456789abcdef01234567","body":"notes"}]"#.to_string()
                     } else {
                         releases.clone()
                     };
@@ -1004,6 +1069,7 @@ mod tests {
         assert!(got[0].reason.as_deref().unwrap().contains("commit SHA"));
         run_mock_with(
             RELEASES.replace(SHA, MAIN),
+            CI_GREEN.into(),
             false,
             false,
             Box::new(|cfg| {
@@ -1045,6 +1111,7 @@ mod tests {
     fn dry_run_plan_lists_skipped_drafts_with_their_reason() {
         let calls = run_mock_with(
             RELEASES.replace(SHA, MAIN),
+            CI_GREEN.into(),
             false,
             false,
             Box::new(|cfg| {
@@ -1065,6 +1132,61 @@ mod tests {
             }),
         );
         assert!(!calls.iter().any(|c| c.starts_with("PATCH")), "{calls:?}");
+    }
+
+    fn skip_reason(edit: impl FnOnce(&mut PendingRelease)) -> String {
+        let releases = [rel(1, "v1.1.0-rc.1", true, true, "2026-12-02T00:00:00Z")];
+        let mut p = pending("o/r", &releases);
+        edit(&mut p[0]);
+        let got = select_publish(&releases, &p, ChannelFilter::Both, None);
+        assert_eq!(got[0].action, PublishAction::Skip);
+        got[0].reason.clone().unwrap()
+    }
+
+    #[test]
+    fn draft_not_at_main_head_is_skipped() {
+        assert!(skip_reason(|p| p.at_main_head = Some(false)).contains("head of main"));
+        assert!(skip_reason(|p| p.at_main_head = None).contains("head of main"));
+    }
+
+    #[test]
+    fn draft_whose_ci_is_not_green_is_skipped() {
+        let reason = skip_reason(|p| p.ci_state = Some("failure".into()));
+        assert!(
+            reason.contains("CI on the target commit is failure"),
+            "{reason}"
+        );
+        assert!(skip_reason(|p| p.ci_state = None).contains("unknown"));
+    }
+
+    #[test]
+    fn draft_without_release_notes_is_skipped() {
+        assert_eq!(
+            skip_reason(|p| p.has_notes = false),
+            "release notes are empty"
+        );
+    }
+
+    #[test]
+    fn red_ci_skips_in_both_plan_and_execute() {
+        for dry_run in [true, false] {
+            let calls = run_mock_with(
+                RELEASES.to_string(),
+                r#"{"state":"failure"}"#.into(),
+                true,
+                false,
+                Box::new(move |cfg| {
+                    Box::pin(async move {
+                        let out = publish_pending(&cfg, &args(false), "t", dry_run, Duration::ZERO)
+                            .await
+                            .unwrap();
+                        assert_eq!(out.results[0].action, PublishAction::Skip);
+                        assert_eq!(out.plan.changes[0].action, "skip");
+                    })
+                }),
+            );
+            assert!(!calls.iter().any(|c| c.starts_with("PATCH")), "{calls:?}");
+        }
     }
 
     #[test]
