@@ -532,10 +532,6 @@ pub struct PublishArgs {
     #[arg(long)]
     #[serde(default)]
     pub tag: Option<String>,
-    /// Publish. Omitted, returns the plan and changes nothing.
-    #[arg(long)]
-    #[serde(default)]
-    pub execute: bool,
     /// After publishing an rc, wait for its stable draft and publish that too
     /// when the channel includes stable.
     #[arg(long)]
@@ -561,6 +557,7 @@ pub async fn publish_pending(
     cfg: &Config,
     args: &PublishArgs,
     tool: &str,
+    dry_run: bool,
     poll: Duration,
 ) -> Result<PublishOutput> {
     let org = args.org.as_deref().unwrap_or(DEFAULT_ORG);
@@ -569,20 +566,8 @@ pub async fn publish_pending(
         .iter()
         .flat_map(|s| select_publish(&s.releases, &s.pending, args.channel, args.tag.as_deref()))
         .collect();
-    let changes: Vec<PlannedChange> = results
-        .iter()
-        .filter(|r| r.action == PublishAction::Publish)
-        .map(|r| {
-            PlannedChange::new(format!("{}#{}", r.repo, r.release_id), "publish-release")
-                .with_detail(format!("{} ({:?})", r.tag, r.channel).to_lowercase())
-        })
-        .collect();
-    let plan = ExecutionPlan::generic(tool, plugin_toolkit::serde_json::to_value(args)?.into())
-        .detailed(
-            format!("publish {} draft release(s)", changes.len()),
-            changes,
-        );
-    if !args.execute {
+    let plan = publish_plan(tool, args, &scans, &results)?;
+    if dry_run {
         return Ok(PublishOutput {
             dry_run: true,
             plan,
@@ -641,6 +626,56 @@ pub async fn publish_pending(
     })
 }
 
+fn draft_target<'a>(scans: &'a [RepoScan], r: &PublishResult) -> &'a str {
+    scans
+        .iter()
+        .filter(|s| s.repo == r.repo)
+        .flat_map(|s| &s.releases)
+        .find(|rel| rel.id == Some(r.release_id))
+        .and_then(|rel| rel.target_commitish.as_deref())
+        .unwrap_or("unknown commit")
+}
+
+/// Skipped drafts are listed as `skip` changes, not plan refusals: a refusal
+/// blocks `plan.apply` for the whole plan, and stale drafts are routine.
+fn publish_plan(
+    tool: &str,
+    args: &PublishArgs,
+    scans: &[RepoScan],
+    results: &[PublishResult],
+) -> Result<ExecutionPlan> {
+    let changes: Vec<PlannedChange> = results
+        .iter()
+        .map(|r| {
+            let channel = format!("{:?}", r.channel).to_lowercase();
+            let target = draft_target(scans, r);
+            let (action, detail) = match r.action {
+                PublishAction::Publish => (
+                    "publish-release",
+                    format!("{} ({channel}) at {target}", r.tag),
+                ),
+                PublishAction::Skip => (
+                    "skip",
+                    format!(
+                        "{} ({channel}) at {target}: {}",
+                        r.tag,
+                        r.reason.as_deref().unwrap_or_default()
+                    ),
+                ),
+            };
+            PlannedChange::new(format!("{}#{}", r.repo, r.release_id), action).with_detail(detail)
+        })
+        .collect();
+    let publishing = results
+        .iter()
+        .filter(|r| r.action == PublishAction::Publish)
+        .count();
+    Ok(
+        ExecutionPlan::generic(tool, plugin_toolkit::serde_json::to_value(args)?.into())
+            .detailed(format!("publish {publishing} draft release(s)"), changes),
+    )
+}
+
 // TODO(mfa): declare the fresh-MFA requirement here once core supports it.
 #[orca_tool(
     id = "7a589973-853e-7003-a2e0-1d41fd31b592",
@@ -648,15 +683,16 @@ pub async fn publish_pending(
     verb = "release.publish",
     data_mutation = true,
     role = "admin",
-    execute_gated = false,
-    description = "Publish pending draft releases: per repo, the newest non-stale draft of each selected channel."
+    execute_gated = true,
+    dry_run_aware = true,
+    description = "Publish pending draft releases: per repo, the newest non-stale draft of each selected channel. `dryRun` returns the plan: each draft to publish (repo, tag, channel, target commit) and each skipped draft with its reason."
 )]
 pub async fn gitea_release_publish(args: PublishArgs, ctx: &ToolCtx) -> Result<PublishOutput> {
     const TOOL: &str = "gitea.release.publish";
     // The plan enumerates every draft, so a dry run needs admin too.
     require_admin(TOOL, ctx)?;
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    publish_pending(&cfg, &args, TOOL, POLL).await
+    publish_pending(&cfg, &args, TOOL, ctx.dry_run(), POLL).await
 }
 
 #[cfg(test)]
@@ -854,7 +890,6 @@ mod tests {
         ctx.set_caller(Some(caller("user")));
         let args: PublishArgs =
             plugin_toolkit::serde_json::from_value(json!({"endpoint": "e"})).unwrap();
-        assert!(!args.execute);
         assert_eq!(args.channel, ChannelFilter::Both);
         let err = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -936,14 +971,13 @@ mod tests {
         calls.lock().unwrap().clone()
     }
 
-    fn args(execute: bool, wait: bool) -> PublishArgs {
+    fn args(wait: bool) -> PublishArgs {
         PublishArgs {
             endpoint: "e".into(),
             org: None,
             repo: Some("o/r".into()),
             channel: ChannelFilter::Both,
             tag: None,
-            execute,
             wait,
             wait_secs: Some(5),
         }
@@ -985,14 +1019,51 @@ mod tests {
     fn dry_run_patches_nothing() {
         let calls = run_mock(false, |cfg| {
             Box::pin(async move {
-                let out = publish_pending(&cfg, &args(false, false), "t", Duration::ZERO)
+                let out = publish_pending(&cfg, &args(false), "t", true, Duration::ZERO)
                     .await
                     .unwrap();
                 assert!(out.dry_run);
                 assert_eq!(out.results.len(), 1);
                 assert!(!out.results[0].published);
+                assert!(out.plan.detailed);
+                assert_eq!(out.plan.changes.len(), 1);
+                let c = &out.plan.changes[0];
+                assert_eq!(
+                    (c.target.as_str(), c.action.as_str()),
+                    ("o/r#1", "publish-release")
+                );
+                assert_eq!(
+                    c.detail.as_deref(),
+                    Some(format!("v1.1.0-rc.1 (rc) at {SHA}").as_str())
+                );
             })
         });
+        assert!(!calls.iter().any(|c| c.starts_with("PATCH")), "{calls:?}");
+    }
+
+    #[test]
+    fn dry_run_plan_lists_skipped_drafts_with_their_reason() {
+        let calls = run_mock_with(
+            RELEASES.replace(SHA, MAIN),
+            false,
+            false,
+            Box::new(|cfg| {
+                Box::pin(async move {
+                    let out = publish_pending(&cfg, &args(false), "t", true, Duration::ZERO)
+                        .await
+                        .unwrap();
+                    assert_eq!(out.plan.summary, "publish 0 draft release(s)");
+                    assert_eq!(out.plan.changes[0].action, "skip");
+                    assert!(
+                        out.plan.changes[0]
+                            .detail
+                            .as_deref()
+                            .unwrap()
+                            .contains("commit SHA")
+                    );
+                })
+            }),
+        );
         assert!(!calls.iter().any(|c| c.starts_with("PATCH")), "{calls:?}");
     }
 
@@ -1000,7 +1071,7 @@ mod tests {
     fn execute_patches_the_selected_draft() {
         let calls = run_mock(false, |cfg| {
             Box::pin(async move {
-                let out = publish_pending(&cfg, &args(true, false), "t", Duration::ZERO)
+                let out = publish_pending(&cfg, &args(false), "t", false, Duration::ZERO)
                     .await
                     .unwrap();
                 assert!(!out.dry_run);
@@ -1016,7 +1087,7 @@ mod tests {
     fn wait_publishes_the_stable_draft_that_follows_an_rc() {
         let calls = run_mock(true, |cfg| {
             Box::pin(async move {
-                let out = publish_pending(&cfg, &args(true, true), "t", Duration::ZERO)
+                let out = publish_pending(&cfg, &args(true), "t", false, Duration::ZERO)
                     .await
                     .unwrap();
                 assert_eq!(out.results.len(), 2, "{:?}", out.results);
