@@ -692,6 +692,10 @@ fn approved<'a>(list: &'a [ApprovedRelease], r: &PublishResult) -> Option<&'a Ap
         .find(|a| a.repo == r.repo && a.release_id == r.release_id)
 }
 
+fn follow_up_approved(list: &[ApprovedRelease], f: &PublishResult) -> bool {
+    matches!((approved(list, f), &f.target_sha), (Some(a), Some(t)) if &a.target_sha == t)
+}
+
 /// Keeps only the approved drafts; one whose target moved since approval is skipped.
 fn bind_to_approved(
     results: Vec<PublishResult>,
@@ -754,21 +758,35 @@ pub async fn publish_pending(
         bail!("dry run first, then apply the listed releases");
     }
     let org = args.org.as_deref().unwrap_or(DEFAULT_ORG);
+    let in_scope = target_repos(cfg, org, args.repo.as_deref()).await?;
+    let mut notes = Vec::new();
+    let (approved_list, outside): (Vec<ApprovedRelease>, Vec<ApprovedRelease>) = args
+        .releases
+        .iter()
+        .cloned()
+        .partition(|a| in_scope.contains(&a.repo));
+    for a in outside {
+        notes.push(format!(
+            "{}#{}: outside the org/repo being published; refused",
+            a.repo, a.release_id
+        ));
+    }
     let repos = if args.releases.is_empty() {
-        target_repos(cfg, org, args.repo.as_deref()).await?
+        in_scope
     } else {
-        let mut repos: Vec<String> = args.releases.iter().map(|a| a.repo.clone()).collect();
+        let mut repos: Vec<String> = approved_list.iter().map(|a| a.repo.clone()).collect();
         repos.sort();
         repos.dedup();
         repos
     };
-    let (scans, mut notes) = scan(cfg, repos).await;
+    let (scans, scan_notes) = scan(cfg, repos).await;
+    notes.extend(scan_notes);
     let mut results: Vec<PublishResult> = scans
         .iter()
         .flat_map(|s| select_publish(&s.releases, &s.pending, args.channel, args.tag.as_deref()))
         .collect();
     if !args.releases.is_empty() {
-        results = bind_to_approved(results, &args.releases, &mut notes);
+        results = bind_to_approved(results, &approved_list, &mut notes);
     }
     let mut plan = publish_plan(tool, args, &results)?;
     plan.how_to_execute =
@@ -817,7 +835,7 @@ pub async fn publish_pending(
                     PublishAction::Publish,
                     Some(format!("stable draft for {}", r.tag)),
                 );
-                if approved(&args.releases, &f).map(|a| &a.target_sha) == f.target_sha.as_ref() {
+                if follow_up_approved(&approved_list, &f) {
                     apply(cfg, &mut f).await;
                 } else {
                     f.skip(format!(
@@ -1443,6 +1461,27 @@ mod tests {
         assert_eq!(out.results[1].release_id, 5);
         assert_eq!(out.results[1].action, PublishAction::Skip);
         assert!(!out.results[1].published);
+    }
+
+    #[test]
+    fn approved_release_outside_the_scope_is_refused() {
+        let mut args = approving(false, &[(1, SHA)]);
+        args.releases[0].repo = "x/y".into();
+        let (out, calls) = execute(args);
+        assert!(patches(&calls).is_empty(), "{calls:?}");
+        assert!(!calls.iter().any(|c| c.contains("/repos/x/y")), "{calls:?}");
+        assert!(out.notes[0].contains("x/y#1"), "{:?}", out.notes);
+    }
+
+    #[test]
+    fn follow_up_without_a_target_is_never_approved() {
+        let releases = [rel(5, "v1.1.0", true, false, "2026-12-02T00:00:00Z")];
+        let mut f = PublishResult::new(&pending("o/r", &releases)[0], PublishAction::Publish, None);
+        let list = approving(false, &[(5, SHA)]).releases;
+        assert!(follow_up_approved(&list, &f));
+        f.target_sha = None;
+        assert!(!follow_up_approved(&list, &f));
+        assert!(!follow_up_approved(&[], &f));
     }
 
     #[test]
