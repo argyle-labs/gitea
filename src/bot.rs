@@ -10,7 +10,6 @@ use crate::Config;
 use crate::runner::api::{status_error, verified_client};
 use crate::runner::host::{LocalHost, lookup_user};
 use crate::runner::layout::Init;
-use crate::runner::tools::authorize_execute;
 use crate::signing::ini_get;
 
 const DEFAULT_APP_INI: &str = "/etc/gitea/app.ini";
@@ -838,7 +837,7 @@ async fn ensure_team(
 )]
 pub async fn gitea_bot_create(args: BotCreateArgs, ctx: &ToolCtx) -> Result<BotCreateOutput> {
     const TOOL: &str = "gitea.bot.create";
-    authorize_execute(TOOL, ctx.caller().as_ref())?;
+    require_caller_admin(TOOL, ctx.caller().as_ref())?;
     validate_username(&args.username)?;
     validate_email(&args.email)?;
     let units = parse_units(&args.team_units)?;
@@ -955,7 +954,7 @@ pub struct TokenCreateOutput {
 )]
 pub async fn gitea_token_create(args: TokenCreateArgs, ctx: &ToolCtx) -> Result<TokenCreateOutput> {
     const TOOL: &str = "gitea.token.create";
-    authorize_execute(TOOL, ctx.caller().as_ref())?;
+    require_caller_admin(TOOL, ctx.caller().as_ref())?;
     validate_username(&args.username)?;
     validate_token_name(&args.token_name)?;
     validate_scopes(&args.scopes)?;
@@ -1399,7 +1398,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("caller identity"), "{err}");
+            assert!(err.contains("permission denied"), "{err}");
         }
     }
 }

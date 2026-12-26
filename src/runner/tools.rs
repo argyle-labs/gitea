@@ -7,7 +7,7 @@
 //! because the central gate can only return a generic plan while these verbs
 //! can say exactly which files, commands and API calls they would run.
 //! Opting out of the central gate also opts out of the role check orca runs
-//! inside it, so [`authorize_execute`] replaces it: the call, dry run
+//! inside it, so [`require_caller_admin`] replaces it: the call, dry run
 //! included, is refused unless it carries an admin caller identity. With
 //! `dry_run: true` a verb returns its `ExecutionPlan` and touches nothing.
 
@@ -62,25 +62,9 @@ fn default_scope() -> String {
     "instance".to_string()
 }
 
-/// Fail closed: applying changes needs an identified admin caller. A call
-/// with no caller identity is refused, never assumed trusted.
-pub fn authorize_execute(tool: &str, caller: Option<&CallerIdentity>) -> Result<()> {
-    match caller {
-        Some(c) if c.role == "admin" => Ok(()),
-        Some(c) => bail!(
-            "{tool}: requires role 'admin'; caller '{}' has '{}'",
-            c.username,
-            c.role
-        ),
-        None => bail!(
-            "{tool}: refused: the call carries no caller identity, so admin cannot be verified"
-        ),
-    }
-}
-
 /// A dry run needs admin too: the plan reveals paths, accounts and tokens' scopes.
 fn guard(tool: &str, ctx: &ToolCtx) -> Result<()> {
-    authorize_execute(tool, ctx.caller().as_ref())
+    require_caller_admin(tool, ctx.caller().as_ref())
 }
 
 async fn gitea_config(endpoint: &str) -> Result<Config> {
@@ -301,7 +285,7 @@ async fn plan_or_apply<A: Serialize>(
             ExecutionPlan::generic(tool, inputs.into()).detailed(summary, changes),
         ));
     }
-    authorize_execute(tool, caller)?;
+    require_caller_admin(tool, caller)?;
     if let Some(why) = blocker {
         bail!("{tool}: refusing to execute: {why}");
     }
@@ -2234,20 +2218,6 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn execute_needs_an_admin_caller() {
-        assert!(authorize_execute("t", Some(&admin())).is_ok());
-        let none = authorize_execute("t", None).unwrap_err().to_string();
-        assert!(none.contains("no caller identity"), "{none}");
-        let mut reader = admin();
-        reader.role = "read".into();
-        reader.can_mutate = true;
-        let err = authorize_execute("t", Some(&reader))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("requires role 'admin'"), "{err}");
-    }
-
     #[tokio::test]
     async fn dispatched_dry_run_without_a_caller_is_refused_before_anything_runs() {
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
@@ -2291,13 +2261,13 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("no caller identity"), "{tool}: {err}");
+            assert!(err.contains("permission denied"), "{tool}: {err}");
         }
     }
 
     // orca's derive marks every write-shaped verb a data mutation, so a
     // `can_mutate` non-admin could pass orca's surface check; the plugin's own
-    // check is what refuses them (`execute_needs_an_admin_caller`).
+    // check is what refuses them (`require_caller_admin`).
     #[test]
     fn mutating_verbs_require_admin() {
         for verb in ["install", "uninstall", "upgrade", "heal", "drain", "adopt"] {
@@ -2587,7 +2557,7 @@ mod tests {
         .await
         .unwrap_err()
         .to_string();
-        assert!(err.contains("no caller identity"), "{err}");
+        assert!(err.contains("permission denied"), "{err}");
     }
 
     #[tokio::test]

@@ -23,7 +23,6 @@ use crate::runner::api::{instance_url, verified_client};
 use crate::runner::exec::{chown, write_atomic};
 use crate::runner::host::{LocalHost, lookup_user};
 use crate::runner::layout::Init;
-use crate::runner::tools::authorize_execute;
 
 pub const SECTION: &str = "repository.signing";
 const DEFAULT_APP_INI: &str = "/etc/gitea/app.ini";
@@ -52,12 +51,6 @@ const RUN_KEY_FIRST: &str = "run `gitea.signing.key` first";
 
 fn secret_name(endpoint: &str) -> Result<String> {
     plugin_toolkit::secrets::scoped_name("gitea", endpoint, "signing_key").map(|r| r.to_string())
-}
-
-/// A verb that needs admin to execute needs it to dry-run too: the plan
-/// reveals paths, the service account and the repo list.
-fn require_admin(tool: &str, ctx: &ToolCtx) -> Result<()> {
-    authorize_execute(tool, ctx.caller().as_ref())
 }
 
 // ── app.ini ─────────────────────────────────────────────────────────────────
@@ -871,7 +864,7 @@ fn read_ini(path: &str) -> Result<String> {
 pub async fn gitea_signing(args: SigningArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing";
     let budget = Budget::live();
-    require_admin(TOOL, ctx)?;
+    require_caller_admin(TOOL, ctx.caller().as_ref())?;
     let host = LocalHost::current()?;
     // Everything before WriteIni must leave `reserve` for restart, verify and rollback.
     let pre = Instant::now() + budget.pre_limit();
@@ -1182,7 +1175,7 @@ pub struct SigningKeyArgs {
 pub async fn gitea_signing_key(args: SigningKeyArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing.key";
     let deadline = Instant::now() + Duration::from_secs(KEY_SECS);
-    require_admin(TOOL, ctx)?;
+    require_caller_admin(TOOL, ctx.caller().as_ref())?;
     let host = LocalHost::current()?;
     let endpoint = args.endpoint.clone();
     blocking(left(deadline), "look up the endpoint", move || {
@@ -1287,7 +1280,7 @@ pub struct UpdateStyleOutput {
 )]
 pub async fn gitea_update_style(args: UpdateStyleArgs, ctx: &ToolCtx) -> Result<UpdateStyleOutput> {
     const TOOL: &str = "gitea.update_style";
-    require_admin(TOOL, ctx)?;
+    require_caller_admin(TOOL, ctx.caller().as_ref())?;
     validate_style(&args.style)?;
     let deadline =
         plugin_toolkit::time::Deadline::after(std::time::Duration::from_secs(UPDATE_STYLE_SECS));
@@ -1398,7 +1391,7 @@ pub fn signing_actions(config: &std::collections::BTreeMap<String, String>) -> V
     description = "Whether a signing key is configured and served, and which actions sign."
 )]
 pub async fn gitea_signing_status(args: SigningStatusArgs, ctx: &ToolCtx) -> Result<SigningStatus> {
-    require_admin("gitea.signing.status", ctx)?;
+    require_caller_admin("gitea.signing.status", ctx.caller().as_ref())?;
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let url = format!("{}/api/v1/signing-key.pub", instance_url(&cfg));
     let (public_key, served_error) = match fetch_public_key(&cfg, &url).await {
@@ -1883,7 +1876,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-            assert!(err.contains("no caller identity"), "{err}");
+            assert!(err.contains("permission denied"), "{err}");
             let err = plugin_toolkit::tool_registry::registered_tools()
 .iter()
 .find(|t| t.name() == "gitea.signing.key")
@@ -1892,7 +1885,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-            assert!(err.contains("no caller identity"), "{err}");
+            assert!(err.contains("permission denied"), "{err}");
             let err = plugin_toolkit::tool_registry::registered_tools()
                 .iter()
                 .find(|t| t.name() == "gitea.update_style")
@@ -1904,7 +1897,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("no caller identity"), "{err}");
+            assert!(err.contains("permission denied"), "{err}");
         }
         let err = plugin_toolkit::tool_registry::registered_tools()
             .iter()
@@ -1914,7 +1907,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("no caller identity"), "{err}");
+        assert!(err.contains("permission denied"), "{err}");
         assert_eq!(std::fs::read_to_string(&ini).unwrap(), INI);
         assert!(!dir.join("k").exists());
         std::fs::remove_dir_all(&dir).ok();
