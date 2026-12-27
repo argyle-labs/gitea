@@ -175,6 +175,12 @@ caller (a call with no caller identity is refused).
 | `gitea.runner.adopt` | host move, target side: give a runner installed here the drained source's copied `.runner` (same Gitea id, no re-registration), wait for Gitea to show that id offline, re-enable it, start it, wait for Gitea to show it online, then delete stale records (this install's own id plus `--stale-id ID[@SCOPE]`s, never the moved one; kept in the state record until deleted). Without `--registration`: take over the hand-placed install `--name` in place (`/usr/local/bin/act_runner` + `/etc/act_runner`, OpenRC/systemd, or the launchd agent): pinned binary, managed config and service, its `.runner` moved in (same Gitea id), hand-placed service stopped and removed once the id is online |
 | `gitea.runner.uninstall` | stop and remove the service, deregister from Gitea (under the scope recorded at install), delete files |
 
+The plugin also registers the `runner_host` backend `gitea`: orca's
+`ci.runner.env.set` asks it whether a runner is `idle`, `active` (Gitea reports
+it busy) or `offline` by endpoint and Gitea runner id. It refuses when no
+route of the endpoint matches the address the runner registered with. orca
+restarts the runner only when it is idle.
+
 Runner drain needs Gitea 1.26 or newer (the edit-runner API). A disabled
 runner still heartbeats and shows online. If drain's wait or stop fails, it
 re-enables the runner before returning the error; the error says whether that
