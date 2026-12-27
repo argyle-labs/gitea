@@ -177,8 +177,9 @@ caller (a call with no caller identity is refused).
 
 The plugin also registers the `runner_host` backend `gitea`: orca's
 `ci.runner.env.set` asks it whether a runner is `idle`, `active` (Gitea reports
-it busy) or `offline` by endpoint and Gitea runner id, and restarts the runner
-only when it is idle.
+it busy) or `offline` by endpoint and Gitea runner id. It refuses when no
+route of the endpoint matches the address the runner registered with. orca
+restarts the runner only when it is idle.
 
 Runner drain needs Gitea 1.26 or newer (the edit-runner API). A disabled
 runner still heartbeats and shows online. If drain's wait or stop fails, it

@@ -19,6 +19,18 @@ pub fn activity(runner: &GiteaRunnerView) -> RunnerActivity {
     }
 }
 
+fn origin(url: &str) -> String {
+    url.trim()
+        .trim_end_matches('/')
+        .trim_end_matches("/api/v1")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+pub fn same_origin(route: &str, address: &str) -> bool {
+    !address.trim().is_empty() && origin(route) == origin(address)
+}
+
 impl RunnerHost for GiteaRunnerHost {
     fn name(&self) -> &str {
         "gitea"
@@ -26,6 +38,15 @@ impl RunnerHost for GiteaRunnerHost {
 
     fn runner_status(&self, request: RunnerStatusRequest) -> BoxFuture<'_, Result<RunnerStatus>> {
         Box::pin(async move {
+            let routes = crate::tools::endpoint_route_urls(&request.endpoint)?;
+            if !routes.iter().any(|r| same_origin(r, &request.address)) {
+                bail!(
+                    "Gitea endpoint '{}' does not serve {}, the address runner {} registered with",
+                    request.endpoint,
+                    request.address,
+                    request.runner_id
+                );
+            }
             let cfg = crate::tools::resolve_config(&request.endpoint).await?;
             let runners = api::list_runners(&cfg).await?;
             let runner = runners
@@ -60,6 +81,27 @@ mod tests {
             disabled: false,
             labels: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_endpoint_must_serve_the_registered_address() {
+        assert!(same_origin(
+            "https://gitea.example",
+            "https://Gitea.example/"
+        ));
+        assert!(same_origin(
+            "http://10.0.0.20:3000",
+            "http://10.0.0.20:3000/api/v1"
+        ));
+        assert!(!same_origin(
+            "https://gitea.example",
+            "https://other.example"
+        ));
+        assert!(!same_origin(
+            "http://10.0.0.20:3000",
+            "http://10.0.0.20:3001"
+        ));
+        assert!(!same_origin("https://gitea.example", ""));
     }
 
     #[test]
