@@ -12,4 +12,5 @@ pub mod layout;
 pub mod plan;
 pub mod release;
 pub mod render;
+pub mod status;
 pub mod tools;

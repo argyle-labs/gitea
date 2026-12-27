@@ -23,5 +23,6 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
             Box::new(gitea::release_watch::dispatcher),
         )
         .diagnostics(gitea::storage::GiteaDiagnostics)
+        .runner_host(gitea::runner::status::GiteaRunnerHost)
         .serve()
 }
