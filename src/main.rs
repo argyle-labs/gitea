@@ -16,7 +16,6 @@ use plugin_toolkit::plugin::Plugin;
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     gitea::link_anchor();
     Plugin::named("gitea")
-        .version(env!("CARGO_PKG_VERSION"))
         .tools(["gitea."])
         .backend(
             gitea::release_watch::backend_def(),
