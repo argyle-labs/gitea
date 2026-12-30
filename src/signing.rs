@@ -853,15 +853,6 @@ fn read_ini(path: &str) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("read {path}"))
 }
 
-#[orca_tool(
-    id = "415c6eac-3ec8-77ac-9762-33ba219f4fc5",
-    domain = "gitea",
-    verb = "signing",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Point app.ini at the key `gitea.signing.key` provisioned and make Gitea sign initial commits, web edits, wiki edits and merges. Restarts Gitea."
-)]
 pub async fn gitea_signing(args: SigningArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing";
     let budget = Budget::live();
@@ -1165,15 +1156,6 @@ pub struct SigningKeyArgs {
     pub dry_run: bool,
 }
 
-#[orca_tool(
-    id = "6f6b966e-b2ab-793d-aa9c-b34a17c836f8",
-    domain = "gitea",
-    verb = "signing.key",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Provision the Gitea signing key on this host and in orca secrets. Never touches app.ini or restarts Gitea; run `gitea.signing` afterwards."
-)]
 pub async fn gitea_signing_key(args: SigningKeyArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
     const TOOL: &str = "gitea.signing.key";
     let deadline = Instant::now() + Duration::from_secs(KEY_SECS);
@@ -1272,15 +1254,6 @@ pub struct UpdateStyleOutput {
     pub unreached: Vec<String>,
 }
 
-#[orca_tool(
-    id = "f4baba9f-cac6-72ea-9fc0-1d841cf136f5",
-    domain = "gitea",
-    verb = "update_style",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Set every repo's default \"update PR branch\" style. Never restarts Gitea."
-)]
 pub async fn gitea_update_style(args: UpdateStyleArgs, ctx: &ToolCtx) -> Result<UpdateStyleOutput> {
     const TOOL: &str = "gitea.update_style";
     require_admin(TOOL, ctx)?;
@@ -1386,13 +1359,6 @@ pub fn signing_actions(config: &std::collections::BTreeMap<String, String>) -> V
         .collect()
 }
 
-#[orca_tool(
-    id = "826b1199-0cfd-7208-a876-f553a95ea8d3",
-    domain = "gitea",
-    verb = "signing.status",
-    role = "admin",
-    description = "Whether a signing key is configured and served, and which actions sign."
-)]
 pub async fn gitea_signing_status(args: SigningStatusArgs, ctx: &ToolCtx) -> Result<SigningStatus> {
     require_admin("gitea.signing.status", ctx)?;
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
@@ -1871,42 +1837,35 @@ mod tests {
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );
         for dry_run in [false, true] {
-            let err = plugin_toolkit::tool_registry::registered_tools()
-.iter()
-.find(|t| t.name() == "gitea.signing")
-.unwrap()
-.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dryRun": dry_run}), &ctx)
+            let err = gitea_signing(
+                plugin_toolkit::serde_json::from_value::<SigningArgs>(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run})).unwrap(),
+                &ctx,
+            )
             .await
             .unwrap_err()
             .to_string();
             assert!(err.contains("permission denied"), "{err}");
-            let err = plugin_toolkit::tool_registry::registered_tools()
-.iter()
-.find(|t| t.name() == "gitea.signing.key")
-.unwrap()
-.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dryRun": dry_run}), &ctx)
+            let err = gitea_signing_key(
+                plugin_toolkit::serde_json::from_value::<SigningKeyArgs>(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run})).unwrap(),
+                &ctx,
+            )
             .await
             .unwrap_err()
             .to_string();
             assert!(err.contains("permission denied"), "{err}");
-            let err = plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.update_style")
-                .unwrap()
-                .run_json(
-                    json!({"endpoint": "home", "style": "rebase", "dryRun": dry_run}),
-                    &ctx,
-                )
-                .await
-                .unwrap_err()
-                .to_string();
+            let err = gitea_update_style(
+                plugin_toolkit::serde_json::from_value::<UpdateStyleArgs>(json!({"endpoint": "home", "style": "rebase", "dry_run": dry_run})).unwrap(),
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("permission denied"), "{err}");
         }
-        let err = plugin_toolkit::tool_registry::registered_tools()
-            .iter()
-            .find(|t| t.name() == "gitea.signing.status")
-            .unwrap()
-            .run_json(json!({"endpoint": "home", "app_ini": ini}), &ctx)
+        let err = gitea_signing_status(
+                plugin_toolkit::serde_json::from_value::<SigningStatusArgs>(json!({"endpoint": "home", "app_ini": ini})).unwrap(),
+                &ctx,
+            )
             .await
             .unwrap_err()
             .to_string();
@@ -1929,38 +1888,6 @@ mod tests {
             ["INITIAL_COMMIT", "CRUD_ACTIONS", "WIKI", "MERGES"]
         );
         assert!(signing_actions(&signing_config(INI)).is_empty());
-    }
-
-    #[test]
-    fn verbs_have_their_roles() {
-        assert_eq!(
-            plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.signing")
-                .map(|t| t.required_role()),
-            Some("admin")
-        );
-        assert_eq!(
-            plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.signing.key")
-                .map(|t| t.required_role()),
-            Some("admin")
-        );
-        assert_eq!(
-            plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.signing.status")
-                .map(|t| t.required_role()),
-            Some("admin")
-        );
-        assert_eq!(
-            plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.update_style")
-                .map(|t| t.required_role()),
-            Some("admin")
-        );
     }
 
     #[test]

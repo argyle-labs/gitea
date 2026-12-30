@@ -372,14 +372,6 @@ pub struct StorageDetailArgs {
     pub org: Option<String>,
 }
 
-#[orca_tool(
-    id = "075354b0-98f1-74e1-8910-eb87c3c1f006",
-    domain = "gitea",
-    verb = "storage.detail",
-    role = "admin",
-    tool_calls = ["system.health"],
-    description = "Actions artifact count and bytes per repo, disk usage of the host running Gitea, watermark pressure and the artifact retention check."
-)]
 pub async fn gitea_storage_detail(args: StorageDetailArgs, ctx: &ToolCtx) -> Result<StorageReport> {
     require_admin("gitea.storage.detail", ctx)?;
     Ok(scan(
@@ -419,16 +411,6 @@ fn default_older_than_hours() -> u32 {
     24
 }
 
-#[orca_tool(
-    id = "ea401c44-7dcb-72c6-964f-dfdafb7d4209",
-    domain = "gitea",
-    verb = "actions.artifacts.delete",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Delete Actions artifacts older than N hours, optionally by name pattern and org, then start `cleanup_actions` to free their storage."
-)]
 pub async fn gitea_actions_artifacts_delete(
     args: ArtifactDeleteArgs,
     ctx: &ToolCtx,
@@ -550,16 +532,6 @@ pub struct CronExecOutput {
     pub started: bool,
 }
 
-#[orca_tool(
-    id = "044ed93d-926b-7f0d-ba78-a8bf3d784048",
-    domain = "gitea",
-    verb = "admin.cron.exec",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Start a Gitea admin cron task now (`POST /admin/cron/{task}`). Needs a token with the write:admin scope."
-)]
 pub async fn gitea_admin_cron_exec(args: CronExecArgs, ctx: &ToolCtx) -> Result<CronExecOutput> {
     const TOOL: &str = "gitea.admin.cron.exec";
     require_admin(TOOL, ctx)?;
@@ -646,7 +618,7 @@ async fn remediate(
     };
     let plan = ExecutionPlan::generic(
         TOOL,
-        json!({ "endpoint": endpoint, "dryRun": dry_run }).into(),
+        json!({ "endpoint": endpoint, "dry_run": dry_run }).into(),
     )
     .detailed(summary, delete_changes(&stale));
     let cleanup = if need == 0 {
@@ -684,17 +656,6 @@ async fn remediate(
     })
 }
 
-#[orca_tool(
-    id = "9ed4b827-6f6b-7cc4-8f2c-40196459dac1",
-    domain = "gitea",
-    verb = "storage.remediate",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    tool_calls = ["system.health"],
-    description = "Watermark cleanup: at or above the endpoint's high watermark (default 80%), delete the oldest Actions artifacts until usage would fall under the low watermark (default 70%), then start `cleanup_actions`. Below the high watermark it does nothing, so it is safe to run from an orca schedule."
-)]
 pub async fn gitea_storage_remediate(
     args: StorageRemediateArgs,
     ctx: &ToolCtx,
@@ -869,13 +830,6 @@ impl DiagnosticsProvider for GiteaDiagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn host_disk_callers_declare_the_system_health_tool_call() {
-        use plugin_toolkit::contract::OrcaToolDef;
-        assert_eq!(GiteaStorageDetail::TOOL_CALLS, ["system.health"]);
-        assert_eq!(GiteaStorageRemediate::TOOL_CALLS, ["system.health"]);
-    }
 
     fn disk(used_pct: u8, total_gb: u64, avail_gb: u64) -> DiskUsage {
         DiskUsage {
@@ -1121,21 +1075,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.task, CronTask::CleanupPackages);
-        for tool in [
-            "gitea.admin.cron.exec",
-            "gitea.storage.detail",
-            "gitea.storage.remediate",
-            "gitea.actions.artifacts.delete",
-        ] {
-            assert_eq!(
-                plugin_toolkit::tool_registry::registered_tools()
-                    .iter()
-                    .find(|t| t.name() == tool)
-                    .map(|t| t.required_role()),
-                Some("admin"),
-                "{tool}"
-            );
-        }
     }
 
     #[test]
@@ -1148,33 +1087,32 @@ mod tests {
 
     #[tokio::test]
     async fn dry_runs_without_admin_caller_are_refused() {
+        use plugin_toolkit::serde_json::from_value;
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );
-        for (tool, args) in [
-            (
-                "gitea.actions.artifacts.delete",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            (
-                "gitea.storage.remediate",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            (
-                "gitea.admin.cron.exec",
-                json!({"endpoint": "e", "task": "cleanup_actions", "dryRun": true}),
-            ),
-            ("gitea.storage.detail", json!({"endpoint": "e"})),
-        ] {
-            let err = plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == tool)
-                .unwrap()
-                .run_json(args, &ctx)
+        let dry = json!({"endpoint": "e", "dry_run": true});
+        let errors = [
+            gitea_actions_artifacts_delete(from_value(dry.clone()).unwrap(), &ctx)
                 .await
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("permission denied"), "{tool}: {err}");
+                .map(drop),
+            gitea_storage_remediate(from_value(dry).unwrap(), &ctx)
+                .await
+                .map(drop),
+            gitea_admin_cron_exec(
+                from_value(json!({"endpoint": "e", "task": "cleanup_actions", "dry_run": true}))
+                    .unwrap(),
+                &ctx,
+            )
+            .await
+            .map(drop),
+            gitea_storage_detail(from_value(json!({"endpoint": "e"})).unwrap(), &ctx)
+                .await
+                .map(drop),
+        ];
+        for result in errors {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("permission denied"), "{err}");
         }
     }
 }

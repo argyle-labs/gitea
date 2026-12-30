@@ -412,13 +412,6 @@ pub fn ci_status(
     }
 }
 
-#[orca_tool(
-    id = "42b39c85-1449-717f-8d23-2313a30da0ce",
-    domain = "gitea",
-    verb = "ci.status",
-    role = "admin",
-    description = "Instance-wide CI state: runners, queued/blocked/running jobs, jobs that look stuck and why, and the most recent workflow runs."
-)]
 pub async fn gitea_ci_status(args: CiStatusArgs, _ctx: &ToolCtx) -> Result<CiStatusOutput> {
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let runners = runner_api::list_runners(&cfg).await;
@@ -811,13 +804,6 @@ pub struct PrListOutput {
     pub prs: Vec<PrView>,
 }
 
-#[orca_tool(
-    id = "1e9226f2-5488-73bb-ae06-acfbde95a4d6",
-    domain = "gitea",
-    verb = "pr.list",
-    role = "admin",
-    description = "Open pull requests with the CI state of each head commit."
-)]
 pub async fn gitea_pr_list(args: PrListArgs, _ctx: &ToolCtx) -> Result<PrListOutput> {
     if args.repo.is_some() && args.owner.is_some() {
         bail!("give --repo or --owner, not both");

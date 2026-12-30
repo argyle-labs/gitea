@@ -3,7 +3,7 @@ name = "gitea"
 version = "0.0.0"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 edition = "2024"
-description = "Gitea plugin for orca — full REST API surface, Actions runner management and CI/PR state; deploy and gitea-dump backup/restore verbs defined but not implemented"
+description = "Gitea plugin for orca — release, change and runner host seams, storage diagnostics and release notifications"
 build = "build.rs"
 
 [package.metadata.orca]
@@ -21,15 +21,10 @@ crate-type = ["rlib"]
 name = "gitea"
 path = "src/main.rs"
 
-# Gitea plugin. Typed client codegenned by progenitor from the vendored upstream
-# spec (`specs/gitea.openapi.json`, converted from Gitea's Swagger 2.0
-# `/swagger.v1.json` to OpenAPI 3.0). `build.rs` runs
-# `plugin_toolkit_build::openapi::generate_all_with_options` over the whole spec,
-# then `surface::openapi::generate` emits the `gitea.*` orca tool surface.
-#
-# This plugin also defines `gitea.deploy substrate=lxc|docker` and
-# `gitea.backup`/`gitea.restore` (meant to wrap `gitea dump`); none are
-# implemented yet and all always fail.
+# Typed client codegenned by progenitor from the vendored upstream spec
+# (`specs/gitea.openapi.json`, converted from Gitea's Swagger 2.0
+# `/swagger.v1.json` to OpenAPI 3.0) for the seams to call. No operation is
+# generated from it.
 
 [dependencies]
 # The SOLE orca dependency (see proxmox for the full rationale). Tracks orca
@@ -53,14 +48,6 @@ tokio    = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
 plugin-toolkit-build = { git = "https://github.com/argyle-labs/orca", branch = "main", package = "orca-plugin-toolkit-build" }
-
-# Prototype spec→orca-surface generator inputs (same as proxmox).
-syn         = { version = "2", features = ["full", "extra-traits", "parsing", "printing"] }
-quote       = "1"
-proc-macro2 = "1"
-prettyplease = "0.2"
-regex       = "1"
-anyhow      = "1"
 
 [lints.clippy]
 let_underscore_must_use = "deny"

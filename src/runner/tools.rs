@@ -451,13 +451,6 @@ fn join(locals: Vec<LocalInstall>, gitea: &[GiteaRunnerView]) -> Vec<RunnerView>
     out
 }
 
-#[orca_tool(
-    id = "d52cc311-120a-75ff-bfee-b363471085a6",
-    domain = "gitea",
-    verb = "runner.list",
-    role = "read",
-    description = "Runners Gitea knows, joined with the installs on this host."
-)]
 pub async fn gitea_runner_list(args: RunnerListArgs, _ctx: &ToolCtx) -> Result<RunnerListOutput> {
     let host = LocalHost::current()?;
     let mut locals = Vec::new();
@@ -638,13 +631,6 @@ fn config_drifted(on_disk: Option<&str>, rendered: Option<&str>) -> bool {
     rendered.is_some_and(|r| on_disk != Some(r))
 }
 
-#[orca_tool(
-    id = "f708e0a7-c770-71c1-b674-5a2b31298420",
-    domain = "gitea",
-    verb = "runner.health",
-    role = "read",
-    description = "Classify each runner on this host: service state, Gitea liveness, task starvation, stalled host jobs, launchd priority, and host-executor capacity."
-)]
 pub async fn gitea_runner_health(
     args: RunnerHealthArgs,
     _ctx: &ToolCtx,
@@ -827,15 +813,6 @@ fn account_still_applied_here(
     ))
 }
 
-#[orca_tool(
-    id = "cfebbe14-b14d-71ce-87e4-e0afbe51d149",
-    domain = "gitea",
-    verb = "runner.install",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Install, register and supervise a Gitea Actions runner on this system."
-)]
 pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.install";
     guard(TOOL, ctx)?;
@@ -1002,15 +979,6 @@ pub struct RunnerUninstallArgs {
     pub dry_run: bool,
 }
 
-#[orca_tool(
-    id = "805728ab-cf0f-714b-accc-3368a7baa93c",
-    domain = "gitea",
-    verb = "runner.uninstall",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Stop and remove a runner's service, deregister it from Gitea, and delete its files."
-)]
 pub async fn gitea_runner_uninstall(
     args: RunnerUninstallArgs,
     ctx: &ToolCtx,
@@ -1131,15 +1099,6 @@ pub fn upgrade_target(
     Ok((version.to_string(), check))
 }
 
-#[orca_tool(
-    id = "915c830f-27e9-7215-85c6-8b31cca10c12",
-    domain = "gitea",
-    verb = "runner.upgrade",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Replace a runner's binary with a pinned, checksum-verified release and restart it."
-)]
 pub async fn gitea_runner_upgrade(args: RunnerUpgradeArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.upgrade";
     guard(TOOL, ctx)?;
@@ -1224,15 +1183,6 @@ pub struct RunnerHealArgs {
     pub dry_run: bool,
 }
 
-#[orca_tool(
-    id = "96e4cb2f-bab8-7815-808a-e33f3cfba4ac",
-    domain = "gitea",
-    verb = "runner.heal",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Diagnose a runner and fix what can be fixed: restart a crashed or non-polling runner, re-apply launchd's interactive priority, pin a host executor to capacity 1, bypass sccache for a stalled host job. Every step names the finding that caused it."
-)]
 pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.heal";
     guard(TOOL, ctx)?;
@@ -1355,15 +1305,6 @@ pub struct RunnerDrainArgs {
     pub dry_run: bool,
 }
 
-#[orca_tool(
-    id = "d96a75c6-91d5-78ff-adac-3f197d599a98",
-    domain = "gitea",
-    verb = "runner.drain",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "First half of a host move: disable the runner in Gitea so it takes no new job, wait for the running one, then stop it so it cannot restart. Its `.runner` and Gitea record are kept for `gitea.runner.adopt` on the replacement system. If the wait or the stop fails, the runner is re-enabled before the error is returned."
-)]
 pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.drain";
     guard(TOOL, ctx)?;
@@ -1533,15 +1474,6 @@ pub fn takeover_only_args(args: &RunnerAdoptArgs) -> Vec<&'static str> {
     .collect()
 }
 
-#[orca_tool(
-    id = "cd51bd13-6f5c-7093-a780-1759728ad28c",
-    domain = "gitea",
-    verb = "runner.adopt",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Adopt a runner without re-registering it. With `registration`, the second half of a host move: give a runner installed here the drained source's registration, start it, verify Gitea shows that id online, then delete stale records. Without it, take over a hand-placed install on this system: install a pinned binary and managed config and service, move its `.runner` in, retire the hand-placed service, and verify the same Gitea id online."
-)]
 pub async fn gitea_runner_adopt(args: RunnerAdoptArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
     const TOOL: &str = "gitea.runner.adopt";
     guard(TOOL, ctx)?;
@@ -2225,7 +2157,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dispatched_dry_run_without_a_verified_caller_is_refused_before_anything_runs() {
+    async fn dry_run_without_a_verified_caller_is_refused_before_anything_runs() {
+        use plugin_toolkit::serde_json::from_value;
         let plain = plugin_toolkit::tool_manifest::minimal_ctx(
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );
@@ -2236,128 +2169,23 @@ mod tests {
         relayed.register_service(plugin_toolkit::contract::mesh_relay::RelayingPeer(
             "peer".into(),
         ));
-        for (tool, args) in [
-            (
-                "gitea.runner.upgrade",
-                json!({"name": "r1", "dryRun": true}),
-            ),
-            (
-                "gitea.runner.heal",
-                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
-            ),
-            (
-                "gitea.runner.uninstall",
-                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
-            ),
-            (
-                "gitea.runner.install",
-                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
-            ),
-            (
-                "gitea.runner.drain",
-                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
-            ),
-            (
-                "gitea.runner.adopt",
-                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
-            ),
-            (
-                "gitea.runner.adopt",
-                json!({"endpoint": "e", "name": "r1", "registration": "/r", "dryRun": true}),
-            ),
-            ("gitea.signing", json!({"endpoint": "e", "dryRun": true})),
-            (
-                "gitea.signing.key",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            ("gitea.signing.status", json!({"endpoint": "e"})),
-            (
-                "gitea.update_style",
-                json!({"endpoint": "e", "style": "s", "dryRun": true}),
-            ),
-            (
-                "gitea.bot.create",
-                json!({"endpoint": "e", "username": "u", "email": "u@e", "dryRun": true}),
-            ),
-            (
-                "gitea.token.create",
-                json!({"endpoint": "e", "username": "u", "token_name": "t", "scopes": [], "dryRun": true}),
-            ),
-            ("gitea.storage.detail", json!({"endpoint": "e"})),
-            (
-                "gitea.storage.remediate",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            (
-                "gitea.actions.artifacts.prune",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            (
-                "gitea.actions.artifacts.delete",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            (
-                "gitea.admin.cron.exec",
-                json!({"endpoint": "e", "task": "cleanup_actions", "dryRun": true}),
-            ),
-            ("gitea.release.publish", json!({"endpoint": "e"})),
-        ] {
-            for ctx in [&plain, &relayed] {
-                let err = plugin_toolkit::tool_registry::registered_tools()
-                    .iter()
-                    .find(|t| t.name() == tool)
-                    .unwrap()
-                    .run_json(args.clone(), ctx)
-                    .await
-                    .unwrap_err()
-                    .to_string();
-                assert!(err.contains("permission denied"), "{tool}: {err}");
+        let named = json!({"endpoint": "e", "name": "r1", "dry_run": true});
+        let registered = json!({"endpoint": "e", "name": "r1", "registration": "/r", "dry_run": true});
+        for ctx in [&plain, &relayed] {
+            let errors = [
+                gitea_runner_upgrade(from_value(json!({"name": "r1", "dry_run": true})).unwrap(), ctx)
+                    .await,
+                gitea_runner_heal(from_value(named.clone()).unwrap(), ctx).await,
+                gitea_runner_uninstall(from_value(named.clone()).unwrap(), ctx).await,
+                gitea_runner_install(from_value(named.clone()).unwrap(), ctx).await,
+                gitea_runner_drain(from_value(named.clone()).unwrap(), ctx).await,
+                gitea_runner_adopt(from_value(named.clone()).unwrap(), ctx).await,
+                gitea_runner_adopt(from_value(registered.clone()).unwrap(), ctx).await,
+            ];
+            for result in errors {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains("permission denied"), "{err}");
             }
-        }
-    }
-
-    // orca's derive marks every write-shaped verb a data mutation, so a
-    // `can_mutate` non-admin could pass orca's surface check; the plugin's own
-    // check is what refuses them (`require_caller_admin`).
-    #[test]
-    fn mutating_verbs_require_admin() {
-        for verb in ["install", "uninstall", "upgrade", "heal", "drain", "adopt"] {
-            let name = format!("gitea.runner.{verb}");
-            assert_eq!(
-                plugin_toolkit::tool_registry::registered_tools()
-                    .iter()
-                    .find(|t| t.name() == name)
-                    .map(|t| t.required_role()),
-                Some("admin"),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn read_verbs_have_their_roles_and_mutate_nothing() {
-        let mutations = plugin_toolkit::tool_registry::registered_tools()
-            .iter()
-            .filter(|t| t.data_mutation())
-            .map(|t| t.name())
-            .collect::<Vec<_>>();
-        for (name, role) in [
-            ("gitea.runner.list", "read"),
-            ("gitea.runner.health", "read"),
-            // Instance-wide metadata (private repos, PR titles, actors),
-            // read with the endpoint's admin token.
-            ("gitea.ci.status", "admin"),
-            ("gitea.pr.list", "admin"),
-        ] {
-            assert_eq!(
-                plugin_toolkit::tool_registry::registered_tools()
-                    .iter()
-                    .find(|t| t.name() == name)
-                    .map(|t| t.required_role()),
-                Some(role),
-                "{name}"
-            );
-            assert!(!mutations.contains(&name), "{name}");
         }
     }
 

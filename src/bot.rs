@@ -808,15 +808,6 @@ async fn ensure_team(
     }
 }
 
-#[orca_tool(
-    id = "44bdefe1-5861-74dc-b0e6-c3d2b5bf292b",
-    domain = "gitea",
-    verb = "bot.create",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Ensure a non-admin Gitea bot user exists and, with org and team, is a member of that team, creating it with the given units or updating units on an orca-managed team. Refuses the Owners team."
-)]
 pub async fn gitea_bot_create(args: BotCreateArgs, ctx: &ToolCtx) -> Result<BotCreateOutput> {
     const TOOL: &str = "gitea.bot.create";
     require_admin(TOOL, ctx)?;
@@ -926,15 +917,6 @@ pub struct TokenCreateOutput {
     pub revoked: Option<String>,
 }
 
-#[orca_tool(
-    id = "afe768d9-2316-71c8-ae7c-1233d025620f",
-    domain = "gitea",
-    verb = "token.create",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Mint a scoped access token for a Gitea bot user and store it only in orca secrets; keeps an existing token unless rotate is set, which replaces it and revokes the previous one."
-)]
 pub async fn gitea_token_create(args: TokenCreateArgs, ctx: &ToolCtx) -> Result<TokenCreateOutput> {
     const TOOL: &str = "gitea.token.create";
     require_admin(TOOL, ctx)?;
@@ -1358,25 +1340,17 @@ mod tests {
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );
-        for (tool, args) in [
-            (
-                "gitea.bot.create",
-                json!({"endpoint": "e", "username": "b", "email": "b@x.test", "dryRun": true}),
-            ),
-            (
-                "gitea.token.create",
-                json!({"endpoint": "e", "username": "b", "token_name": "t", "scopes": ["read:package"], "dryRun": true}),
-            ),
-        ] {
-            let err = plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == tool)
-                .unwrap()
-                .run_json(args, &ctx)
-                .await
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("permission denied"), "{err}");
-        }
+        let bot: BotCreateArgs = plugin_toolkit::serde_json::from_value(
+            json!({"endpoint": "e", "username": "b", "email": "b@x.test", "dry_run": true}),
+        )
+        .unwrap();
+        let err = gitea_bot_create(bot, &ctx).await.unwrap_err().to_string();
+        assert!(err.contains("permission denied"), "{err}");
+        let token: TokenCreateArgs = plugin_toolkit::serde_json::from_value(
+            json!({"endpoint": "e", "username": "b", "token_name": "t", "scopes": ["read:package"], "dry_run": true}),
+        )
+        .unwrap();
+        let err = gitea_token_create(token, &ctx).await.unwrap_err().to_string();
+        assert!(err.contains("permission denied"), "{err}");
     }
 }

@@ -439,13 +439,6 @@ pub struct CiFailureArgs {
     pub run: Option<i64>,
 }
 
-#[orca_tool(
-    id = "019b5b2c-4a10-7d4e-9f1a-6c2e8d0b3a71",
-    domain = "gitea",
-    verb = "ci.failure",
-    role = "admin",
-    description = "Why CI failed for a PR, commit or Actions run: each failed check with its job, failed step, link and the error lines from its log (scrubbed, bounded)."
-)]
 pub async fn gitea_ci_failure(args: CiFailureArgs, _ctx: &ToolCtx) -> Result<CiFailureOutput> {
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let target = match (args.pr, args.sha, args.run) {
@@ -488,13 +481,6 @@ pub struct CiLogOutput {
     pub page: LogPage,
 }
 
-#[orca_tool(
-    id = "019b5b2c-4a10-7f02-8b3d-1e5a9c7f2d48",
-    domain = "gitea",
-    verb = "ci.log",
-    role = "admin",
-    description = "One page of an Actions job log (its last 8 MiB) with runner timestamps and colour removed and secrets scrubbed."
-)]
 pub async fn gitea_ci_log(args: CiLogArgs, _ctx: &ToolCtx) -> Result<CiLogOutput> {
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     let log = fetch_job_log(&cfg, &args.repo, args.job).await?;

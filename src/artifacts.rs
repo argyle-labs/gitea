@@ -389,16 +389,6 @@ pub(crate) async fn run_cron(
     )
 }
 
-#[orca_tool(
-    id = "ed6628a3-c0f6-7083-8a8d-aef59134b10a",
-    domain = "gitea",
-    verb = "actions.artifacts.prune",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Delete Actions artifacts older than `keep_days` on every repo, then start Gitea's `cleanup_actions` task to free their storage."
-)]
 pub async fn gitea_actions_artifacts_prune(
     args: ArtifactPruneArgs,
     ctx: &ToolCtx,
@@ -556,14 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn prune_requires_admin_and_defaults_to_one_day_and_execute() {
-        assert_eq!(
-            plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.actions.artifacts.prune")
-                .map(|t| t.required_role()),
-            Some("admin")
-        );
+    fn prune_defaults_to_one_day_and_execute() {
         let args: ArtifactPruneArgs =
             plugin_toolkit::serde_json::from_value(json!({"endpoint": "e"})).unwrap();
         assert_eq!(args.keep_days, 1);
@@ -663,11 +646,10 @@ mod tests {
         let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );
-        let err = plugin_toolkit::tool_registry::registered_tools()
-            .iter()
-            .find(|t| t.name() == "gitea.actions.artifacts.prune")
-            .unwrap()
-            .run_json(json!({"endpoint": "e", "dryRun": true}), &ctx)
+        let args: ArtifactPruneArgs =
+            plugin_toolkit::serde_json::from_value(json!({"endpoint": "e", "dry_run": true}))
+                .unwrap();
+        let err = gitea_actions_artifacts_prune(args, &ctx)
             .await
             .unwrap_err()
             .to_string();

@@ -1,6 +1,6 @@
 //! The `gitea dump` invocation and the checks a finished archive must pass
 //! before it counts as a good backup. Pure: the substrate exec that runs these
-//! argvs is not wired yet (see [`crate::backup`]).
+//! argvs is not wired yet.
 
 use plugin_toolkit::prelude::*;
 

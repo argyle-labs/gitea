@@ -1,30 +1,20 @@
-//! Gitea tool surface.
+//! Gitea endpoint registry and client resolution.
 //!
-//! Endpoint registry: `gitea.{list, detail, create, update, delete}` — generated
-//! wholesale by `#[endpoint_resource]`. The macro emits the row struct, db
-//! helpers (`endpoint_db::*`), schema fragment, args/output types, and the five
-//! `#[orca_tool]`-annotated functions in one shot.
-//!
-//! [`make_client`] is the contract the auto-generated `gitea.*` surface calls:
-//! every surfaced tool takes an `endpoint` arg and resolves it here into a ready
-//! typed client.
-//!
-//! Imports flow through `plugin_toolkit::prelude::*` only.
+//! `#[endpoint_resource]` emits the endpoint row, its db helpers
+//! (`endpoint_db::*`) and schema fragment; every CRUD tool is skipped, so the
+//! registry is filled from configuration rather than plugin operations.
+//! [`make_client`] resolves a registered endpoint into a ready typed client.
 
 use plugin_toolkit::prelude::*;
 
 use crate::Config;
 use crate::generated;
 
-// ═══════════════════════════════════════════════════════════════════════════
-// gitea.{list,detail,create,update,delete} — endpoint registry CRUD.
-// ═══════════════════════════════════════════════════════════════════════════
-
 // `routes` is a built-in column on every `#[endpoint_resource]` — an ordered
 // fallback list (`--route kind=url`, repeatable) resolved by
 // `route::resolve_reachable`. Each entry's free-form `kind` (`fqdn` / `lan` /
 // `tailscale`) doubles as the locality class the fewest-hop router consumes.
-#[endpoint_resource(plugin = "gitea")]
+#[endpoint_resource(plugin = "gitea", skip = "list, detail, create, update, delete")]
 pub struct GiteaEndpoint {
     pub name: String,
     #[secret]
@@ -75,8 +65,7 @@ fn api_root(base: &str) -> String {
     }
 }
 
-/// The contract the auto-generated `gitea.*` surface calls: resolve an endpoint
-/// name into a ready typed client.
+/// Resolve an endpoint name into a ready typed client.
 pub(crate) async fn make_client(name: &str) -> Result<generated::Client> {
     Ok(resolve_config(name).await?.build_generated_client()?)
 }

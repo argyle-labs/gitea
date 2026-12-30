@@ -1,21 +1,19 @@
-//! Gitea API client. API-token auth (`Authorization: token <token>`).
+//! Gitea plugin. Its public surface is the orca seams it implements: the
+//! release, change and runner host seams ([`forge`], [`runner::status`]), a
+//! diagnostics provider ([`storage`]) and a notification source
+//! ([`release_watch`]). Every other module is private Rust the seams compose;
+//! none registers an operation.
 //!
-//! The wire surface is the progenitor-generated `generated::Client`, emitted at
-//! build time from `specs/gitea.openapi.json` (Gitea's Swagger 2.0 converted to
-//! OpenAPI 3.0). The `gitea.*` tool surface in [`surface`] wraps each generated
-//! method as an `#[orca_tool]`; endpoint CRUD + client resolution live in
-//! [`tools`]; dual-substrate deploy in [`deploy`]; backup/restore in [`backup`];
-//! Actions runner management in [`runner`]; CI and PR state in [`ci`];
-//! Actions artifact retention in [`artifacts`]; storage pressure, watermark
-//! cleanup and admin cron tasks in [`storage`].
+//! Gitea calls go through the progenitor-generated [`generated::Client`], built
+//! at compile time from `specs/gitea.openapi.json` with API-token auth
+//! (`Authorization: token <token>`).
 
 pub mod artifacts;
-pub mod backup;
 pub mod bot;
 pub mod ci;
 pub mod ci_failure;
-pub mod deploy;
 pub mod dump;
+pub mod forge;
 pub mod log_excerpt;
 pub mod release_pending;
 pub mod release_watch;
@@ -38,19 +36,8 @@ pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/gitea_codegen.rs"));
 }
 
-/// Auto-generated orca tool surface — `#[orca_tool]` wrappers emitted by the
-/// toolkit surface pass from the codegen'd client. Each wrapper registers a
-/// `gitea.<verb>` tool that resolves an endpoint via
-/// [`tools::make_client`] and calls a generated method.
-#[allow(non_camel_case_types, non_snake_case, clippy::all)]
-pub mod surface {
-    include!(concat!(env!("OUT_DIR"), "/gitea_surface.rs"));
-}
-
-/// No-op the `[[bin]]` entrypoint calls so rustc links this lib crate — and with
-/// it, every `#[orca_tool]` inventory item in [`surface`], [`tools`], [`deploy`],
-/// [`backup`], [`runner`], [`signing`], [`bot`], [`ci`], [`artifacts`] and [`storage`]. Without a reference from the bin, the whole rlib
-/// (and its tool surface) is dropped at link time. See `src/main.rs`.
+/// Links this lib into the `[[bin]]` so the seam implementations it registers
+/// are not dropped at link time. See `src/main.rs`.
 pub fn link_anchor() {}
 
 use plugin_toolkit::reqwest;
@@ -111,10 +98,6 @@ pub enum GiteaError {
     Malformed(String),
     #[error("gitea transport: {0}")]
     Transport(String),
-    #[error("unsupported substrate '{0}' (expected lxc | docker)")]
-    BadSubstrate(String),
-    #[error("deploy failed: {0}")]
-    Deploy(String),
 }
 
 #[cfg(test)]

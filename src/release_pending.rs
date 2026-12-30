@@ -283,13 +283,6 @@ pub async fn list_pending(cfg: &Config, org: &str, repo: Option<&str>) -> Result
     Ok(PendingOutput { releases, notes })
 }
 
-#[orca_tool(
-    id = "7ce26dcd-4865-7403-b6c5-b55ca0067cb2",
-    domain = "gitea",
-    verb = "release.pending",
-    role = "read",
-    description = "Draft releases awaiting publication, with their channel and whether they would tag main's head."
-)]
 pub async fn gitea_release_pending(args: PendingArgs, _ctx: &ToolCtx) -> Result<PendingOutput> {
     let cfg = crate::tools::resolve_config(&args.endpoint).await?;
     list_pending(
@@ -899,16 +892,6 @@ fn publish_plan(
 }
 
 // TODO(mfa): declare the fresh-MFA requirement here once core supports it.
-#[orca_tool(
-    id = "7a589973-853e-7003-a2e0-1d41fd31b592",
-    domain = "gitea",
-    verb = "release.publish",
-    data_mutation = true,
-    role = "admin",
-    core_planned = true,
-    dry_run_aware = true,
-    description = "Publish pending draft releases: per repo, the newest non-stale draft of each selected channel. `dryRun` returns the plan: each draft to publish (repo, tag, channel, target commit) and each skipped draft with its reason."
-)]
 pub async fn gitea_release_publish(args: PublishArgs, ctx: &ToolCtx) -> Result<PublishOutput> {
     const TOOL: &str = "gitea.release.publish";
     // The plan enumerates every draft, so a dry run needs admin too.
@@ -1103,14 +1086,7 @@ mod tests {
     }
 
     #[test]
-    fn publish_requires_admin_and_refusal_reveals_nothing() {
-        assert_eq!(
-            plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.release.publish")
-                .map(|t| t.required_role()),
-            Some("admin")
-        );
+    fn publish_refused_for_a_non_admin_reveals_nothing() {
         let mut ctx = plugin_toolkit::tool_manifest::minimal_ctx(
             plugin_toolkit::contract::config::OrcaEnv::default(),
         );

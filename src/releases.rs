@@ -275,13 +275,6 @@ pub struct ReleaseListOutput {
     pub notes: Vec<String>,
 }
 
-#[orca_tool(
-    id = "93743a95-e59a-7080-9f6b-a083e77119bb",
-    domain = "gitea",
-    verb = "release.list",
-    role = "read",
-    description = "Draft and unpublished releases across an organization."
-)]
 pub async fn gitea_release_list(
     args: ReleaseListArgs,
     _ctx: &ToolCtx,
@@ -613,13 +606,6 @@ pub struct ReleaseRunsOutput {
     pub runs: Vec<ReleaseRun>,
 }
 
-#[orca_tool(
-    id = "ebbc0942-4ca5-7b1a-be1f-dc89ba22cfe5",
-    domain = "gitea",
-    verb = "release.runs",
-    role = "read",
-    description = "Recent release.yml and release-draft.yml runs across an organization."
-)]
 pub async fn gitea_release_runs(
     args: ReleaseRunsArgs,
     _ctx: &ToolCtx,
@@ -878,13 +864,6 @@ pub struct RunnerFleetOutput {
     pub notes: Vec<String>,
 }
 
-#[orca_tool(
-    id = "560a9b83-d26b-7e39-ba49-cc57fd9812f6",
-    domain = "gitea",
-    verb = "runner.fleet",
-    role = "read",
-    description = "Instance, org and repo runners as Gitea sees them, with unhealthy ones flagged."
-)]
 pub async fn gitea_runner_fleet(
     args: RunnerFleetArgs,
     _ctx: &ToolCtx,
