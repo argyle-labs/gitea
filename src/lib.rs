@@ -80,17 +80,17 @@ impl Config {
         self
     }
 
-    fn auth_header_value(&self) -> String {
-        format!("token {}", self.token)
-    }
-
     /// Build the underlying `reqwest::Client` with the Gitea token header
     /// pre-attached and TLS verification toggled per `insecure`. The generated
     /// client gets this as its inner transport, so every generated method call
     /// carries auth without per-call wiring.
     pub fn build_reqwest_client(&self) -> Result<reqwest::Client, GiteaError> {
         plugin_toolkit::api_client::ApiClientBuilder::new()
-            .header("authorization", self.auth_header_value())
+            .custom_authorization(
+                &reqwest::header::HeaderName::from_static("authorization"),
+                "token {}",
+                &plugin_toolkit::secrets::Secret::from(self.token.clone()),
+            )
             .and_then(|b| b.insecure(self.insecure).build())
             .map_err(|e| GiteaError::Malformed(format!("reqwest build: {e}")))
     }
@@ -120,12 +120,6 @@ pub enum GiteaError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn auth_header_is_token_scheme() {
-        let cfg = Config::new("https://gitea.test/api/v1", "abc123");
-        assert_eq!(cfg.auth_header_value(), "token abc123");
-    }
 
     #[test]
     fn reqwest_client_attaches_gitea_auth_header() {

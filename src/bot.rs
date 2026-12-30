@@ -576,28 +576,6 @@ pub fn require_secure_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn basic_auth(username: &str, password: &str) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes = format!("{username}:{password}").into_bytes();
-    let mut out = String::from("Basic ");
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            *chunk.get(1).unwrap_or(&0),
-            *chunk.get(2).unwrap_or(&0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
 pub fn admin_user_url(base_url: &str, username: &str) -> String {
     format!(
         "{}/admin/users/{}",
@@ -655,7 +633,10 @@ async fn revoke_token(cfg: &Config, username: &str, token_name: &str) -> Result<
     let password = set_password(cfg, username).await?;
     let deleted = async {
         let client = plugin_toolkit::api_client::ApiClientBuilder::new()
-            .header("authorization", basic_auth(username, &password))
+            .basic_auth(
+                &plugin_toolkit::secrets::Secret::from(username.to_owned()),
+                &plugin_toolkit::secrets::Secret::from(password.clone()),
+            )
             .and_then(|b| b.insecure(false).build())?;
         let resp = client
             .delete(url)
@@ -832,7 +813,8 @@ async fn ensure_team(
     domain = "gitea",
     verb = "bot.create",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Ensure a non-admin Gitea bot user exists and, with org and team, is a member of that team, creating it with the given units or updating units on an orca-managed team. Refuses the Owners team."
 )]
 pub async fn gitea_bot_create(args: BotCreateArgs, ctx: &ToolCtx) -> Result<BotCreateOutput> {
@@ -949,7 +931,8 @@ pub struct TokenCreateOutput {
     domain = "gitea",
     verb = "token.create",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Mint a scoped access token for a Gitea bot user and store it only in orca secrets; keeps an existing token unless rotate is set, which replaces it and revokes the previous one."
 )]
 pub async fn gitea_token_create(args: TokenCreateArgs, ctx: &ToolCtx) -> Result<TokenCreateOutput> {
@@ -1356,11 +1339,6 @@ mod tests {
 
     #[test]
     fn rotate_helpers() {
-        assert_eq!(
-            basic_auth("Aladdin", "open sesame"),
-            "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="
-        );
-        assert_eq!(basic_auth("a", "b"), "Basic YTpi");
         let pw = random_password().unwrap();
         assert_eq!(pw.len(), 48);
         assert_ne!(pw, random_password().unwrap());
@@ -1383,11 +1361,11 @@ mod tests {
         for (tool, args) in [
             (
                 "gitea.bot.create",
-                json!({"endpoint": "e", "username": "b", "email": "b@x.test", "dry_run": true}),
+                json!({"endpoint": "e", "username": "b", "email": "b@x.test", "dryRun": true}),
             ),
             (
                 "gitea.token.create",
-                json!({"endpoint": "e", "username": "b", "token_name": "t", "scopes": ["read:package"], "dry_run": true}),
+                json!({"endpoint": "e", "username": "b", "token_name": "t", "scopes": ["read:package"], "dryRun": true}),
             ),
         ] {
             let err = plugin_toolkit::tool_registry::registered_tools()

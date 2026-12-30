@@ -36,7 +36,8 @@ pub struct GiteaBackupResult {
     role = "admin",
     // Ungated so a dry run errors instead of previewing a run that cannot
     // happen. Re-enable the gate once the body is implemented.
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Produce an app-consistent `gitea dump` archive. Always fails until the backup pieces are implemented."
 )]
 pub async fn gitea_backup(args: GiteaBackupArgs, _ctx: &ToolCtx) -> Result<GiteaBackupResult> {
@@ -70,7 +71,8 @@ pub struct GiteaRestoreResult {
     role = "admin",
     // Ungated so a dry run errors instead of previewing a run that cannot
     // happen. Re-enable the gate once the body is implemented.
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Restore a `gitea dump` archive into the endpoint's instance. Always fails until the restore pieces are implemented."
 )]
 pub async fn gitea_restore(args: GiteaRestoreArgs, _ctx: &ToolCtx) -> Result<GiteaRestoreResult> {
@@ -104,7 +106,7 @@ mod tests {
     async fn backup_fails_honestly_and_names_no_archive() {
         for args in [
             json!({"endpoint": "home"}),
-            json!({"endpoint": "home", "dry_run": true}),
+            json!({"endpoint": "home", "dryRun": true}),
         ] {
             let err = dispatch_err("gitea.backup", args).await;
             assert!(err.contains("gitea.backup home: not implemented"), "{err}");
@@ -116,7 +118,7 @@ mod tests {
     async fn restore_fails_honestly() {
         for args in [
             json!({"endpoint": "home", "archive": "/backups/gitea-dump.zip"}),
-            json!({"endpoint": "home", "archive": "/backups/gitea-dump.zip", "dry_run": true}),
+            json!({"endpoint": "home", "archive": "/backups/gitea-dump.zip", "dryRun": true}),
         ] {
             let err = dispatch_err("gitea.restore", args).await;
             assert!(err.contains("gitea.restore home: not implemented"), "{err}");

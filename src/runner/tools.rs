@@ -3,7 +3,7 @@
 //! Every verb acts on the orca system it runs on; a runner on another system
 //! is managed by the gitea plugin on that system.
 //!
-//! Mutating verbs set `execute_gated = false` and own their `dry_run` opt-in,
+//! Mutating verbs set `core_planned = false` and own their `dry_run` opt-in,
 //! because the central gate can only return a generic plan while these verbs
 //! can say exactly which files, commands and API calls they would run.
 //! Opting out of the central gate also opts out of the role check orca runs
@@ -832,7 +832,8 @@ fn account_still_applied_here(
     domain = "gitea",
     verb = "runner.install",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Install, register and supervise a Gitea Actions runner on this system."
 )]
 pub async fn gitea_runner_install(args: RunnerInstallArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
@@ -1006,7 +1007,8 @@ pub struct RunnerUninstallArgs {
     domain = "gitea",
     verb = "runner.uninstall",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Stop and remove a runner's service, deregister it from Gitea, and delete its files."
 )]
 pub async fn gitea_runner_uninstall(
@@ -1134,7 +1136,8 @@ pub fn upgrade_target(
     domain = "gitea",
     verb = "runner.upgrade",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Replace a runner's binary with a pinned, checksum-verified release and restart it."
 )]
 pub async fn gitea_runner_upgrade(args: RunnerUpgradeArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
@@ -1226,7 +1229,8 @@ pub struct RunnerHealArgs {
     domain = "gitea",
     verb = "runner.heal",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Diagnose a runner and fix what can be fixed: restart a crashed or non-polling runner, re-apply launchd's interactive priority, pin a host executor to capacity 1, bypass sccache for a stalled host job. Every step names the finding that caused it."
 )]
 pub async fn gitea_runner_heal(args: RunnerHealArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
@@ -1356,7 +1360,8 @@ pub struct RunnerDrainArgs {
     domain = "gitea",
     verb = "runner.drain",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "First half of a host move: disable the runner in Gitea so it takes no new job, wait for the running one, then stop it so it cannot restart. Its `.runner` and Gitea record are kept for `gitea.runner.adopt` on the replacement system. If the wait or the stop fails, the runner is re-enabled before the error is returned."
 )]
 pub async fn gitea_runner_drain(args: RunnerDrainArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
@@ -1533,7 +1538,8 @@ pub fn takeover_only_args(args: &RunnerAdoptArgs) -> Vec<&'static str> {
     domain = "gitea",
     verb = "runner.adopt",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Adopt a runner without re-registering it. With `registration`, the second half of a host move: give a runner installed here the drained source's registration, start it, verify Gitea shows that id online, then delete stale records. Without it, take over a hand-placed install on this system: install a pinned binary and managed config and service, move its `.runner` in, retire the hand-placed service, and verify the same Gitea id online."
 )]
 pub async fn gitea_runner_adopt(args: RunnerAdoptArgs, ctx: &ToolCtx) -> Result<RunnerChange> {
@@ -2233,66 +2239,66 @@ mod tests {
         for (tool, args) in [
             (
                 "gitea.runner.upgrade",
-                json!({"name": "r1", "dry_run": true}),
+                json!({"name": "r1", "dryRun": true}),
             ),
             (
                 "gitea.runner.heal",
-                json!({"endpoint": "e", "name": "r1", "dry_run": true}),
+                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
             ),
             (
                 "gitea.runner.uninstall",
-                json!({"endpoint": "e", "name": "r1", "dry_run": true}),
+                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
             ),
             (
                 "gitea.runner.install",
-                json!({"endpoint": "e", "name": "r1", "dry_run": true}),
+                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
             ),
             (
                 "gitea.runner.drain",
-                json!({"endpoint": "e", "name": "r1", "dry_run": true}),
+                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
             ),
             (
                 "gitea.runner.adopt",
-                json!({"endpoint": "e", "name": "r1", "dry_run": true}),
+                json!({"endpoint": "e", "name": "r1", "dryRun": true}),
             ),
             (
                 "gitea.runner.adopt",
-                json!({"endpoint": "e", "name": "r1", "registration": "/r", "dry_run": true}),
+                json!({"endpoint": "e", "name": "r1", "registration": "/r", "dryRun": true}),
             ),
-            ("gitea.signing", json!({"endpoint": "e", "dry_run": true})),
+            ("gitea.signing", json!({"endpoint": "e", "dryRun": true})),
             (
                 "gitea.signing.key",
-                json!({"endpoint": "e", "dry_run": true}),
+                json!({"endpoint": "e", "dryRun": true}),
             ),
             ("gitea.signing.status", json!({"endpoint": "e"})),
             (
                 "gitea.update_style",
-                json!({"endpoint": "e", "style": "s", "dry_run": true}),
+                json!({"endpoint": "e", "style": "s", "dryRun": true}),
             ),
             (
                 "gitea.bot.create",
-                json!({"endpoint": "e", "username": "u", "email": "u@e", "dry_run": true}),
+                json!({"endpoint": "e", "username": "u", "email": "u@e", "dryRun": true}),
             ),
             (
                 "gitea.token.create",
-                json!({"endpoint": "e", "username": "u", "token_name": "t", "scopes": [], "dry_run": true}),
+                json!({"endpoint": "e", "username": "u", "token_name": "t", "scopes": [], "dryRun": true}),
             ),
             ("gitea.storage.detail", json!({"endpoint": "e"})),
             (
                 "gitea.storage.remediate",
-                json!({"endpoint": "e", "dry_run": true}),
+                json!({"endpoint": "e", "dryRun": true}),
             ),
             (
                 "gitea.actions.artifacts.prune",
-                json!({"endpoint": "e", "dry_run": true}),
+                json!({"endpoint": "e", "dryRun": true}),
             ),
             (
                 "gitea.actions.artifacts.delete",
-                json!({"endpoint": "e", "dry_run": true}),
+                json!({"endpoint": "e", "dryRun": true}),
             ),
             (
                 "gitea.admin.cron.exec",
-                json!({"endpoint": "e", "task": "cleanup_actions", "dry_run": true}),
+                json!({"endpoint": "e", "task": "cleanup_actions", "dryRun": true}),
             ),
             ("gitea.release.publish", json!({"endpoint": "e"})),
         ] {
