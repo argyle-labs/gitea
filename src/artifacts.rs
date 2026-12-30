@@ -395,7 +395,8 @@ pub(crate) async fn run_cron(
     verb = "actions.artifacts.prune",
     data_mutation = true,
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Delete Actions artifacts older than `keep_days` on every repo, then start Gitea's `cleanup_actions` task to free their storage."
 )]
 pub async fn gitea_actions_artifacts_prune(
@@ -666,7 +667,7 @@ mod tests {
             .iter()
             .find(|t| t.name() == "gitea.actions.artifacts.prune")
             .unwrap()
-            .run_json(json!({"endpoint": "e", "dry_run": true}), &ctx)
+            .run_json(json!({"endpoint": "e", "dryRun": true}), &ctx)
             .await
             .unwrap_err()
             .to_string();

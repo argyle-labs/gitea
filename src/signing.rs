@@ -858,7 +858,8 @@ fn read_ini(path: &str) -> Result<String> {
     domain = "gitea",
     verb = "signing",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Point app.ini at the key `gitea.signing.key` provisioned and make Gitea sign initial commits, web edits, wiki edits and merges. Restarts Gitea."
 )]
 pub async fn gitea_signing(args: SigningArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
@@ -1169,7 +1170,8 @@ pub struct SigningKeyArgs {
     domain = "gitea",
     verb = "signing.key",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Provision the Gitea signing key on this host and in orca secrets. Never touches app.ini or restarts Gitea; run `gitea.signing` afterwards."
 )]
 pub async fn gitea_signing_key(args: SigningKeyArgs, ctx: &ToolCtx) -> Result<SigningOutput> {
@@ -1275,7 +1277,8 @@ pub struct UpdateStyleOutput {
     domain = "gitea",
     verb = "update_style",
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Set every repo's default \"update PR branch\" style. Never restarts Gitea."
 )]
 pub async fn gitea_update_style(args: UpdateStyleArgs, ctx: &ToolCtx) -> Result<UpdateStyleOutput> {
@@ -1872,7 +1875,7 @@ mod tests {
 .iter()
 .find(|t| t.name() == "gitea.signing")
 .unwrap()
-.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run}), &ctx)
+.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dryRun": dry_run}), &ctx)
             .await
             .unwrap_err()
             .to_string();
@@ -1881,7 +1884,7 @@ mod tests {
 .iter()
 .find(|t| t.name() == "gitea.signing.key")
 .unwrap()
-.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dry_run": dry_run}), &ctx)
+.run_json(json!({"endpoint": "home", "app_ini": ini, "key_path": dir.join("k"), "dryRun": dry_run}), &ctx)
             .await
             .unwrap_err()
             .to_string();
@@ -1891,7 +1894,7 @@ mod tests {
                 .find(|t| t.name() == "gitea.update_style")
                 .unwrap()
                 .run_json(
-                    json!({"endpoint": "home", "style": "rebase", "dry_run": dry_run}),
+                    json!({"endpoint": "home", "style": "rebase", "dryRun": dry_run}),
                     &ctx,
                 )
                 .await

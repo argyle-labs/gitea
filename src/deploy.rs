@@ -218,7 +218,8 @@ pub struct GiteaDeployArgs {
     role = "admin",
     // Ungated so a dry run errors instead of previewing a run that cannot
     // happen. Re-enable the gate once a provider is implemented.
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Deploy Gitea onto the chosen substrate. Always fails until an LXC or Docker provider is implemented."
 )]
 pub async fn gitea_deploy(args: GiteaDeployArgs, _ctx: &ToolCtx) -> Result<DeployOutcome> {
@@ -277,7 +278,7 @@ mod tests {
                     "name": "gitea",
                     "root_url": "https://gitea.example/",
                     "version": "latest",
-                    "dry_run": dry_run,
+                    "dryRun": dry_run,
                 }))
                 .await;
                 assert!(err.contains(want), "{err}");

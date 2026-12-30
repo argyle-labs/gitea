@@ -905,7 +905,7 @@ fn publish_plan(
     verb = "release.publish",
     data_mutation = true,
     role = "admin",
-    execute_gated = true,
+    core_planned = true,
     dry_run_aware = true,
     description = "Publish pending draft releases: per repo, the newest non-stale draft of each selected channel. `dryRun` returns the plan: each draft to publish (repo, tag, channel, target commit) and each skipped draft with its reason."
 )]

@@ -425,7 +425,8 @@ fn default_older_than_hours() -> u32 {
     verb = "actions.artifacts.delete",
     data_mutation = true,
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Delete Actions artifacts older than N hours, optionally by name pattern and org, then start `cleanup_actions` to free their storage."
 )]
 pub async fn gitea_actions_artifacts_delete(
@@ -555,7 +556,8 @@ pub struct CronExecOutput {
     verb = "admin.cron.exec",
     data_mutation = true,
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     description = "Start a Gitea admin cron task now (`POST /admin/cron/{task}`). Needs a token with the write:admin scope."
 )]
 pub async fn gitea_admin_cron_exec(args: CronExecArgs, ctx: &ToolCtx) -> Result<CronExecOutput> {
@@ -644,7 +646,7 @@ async fn remediate(
     };
     let plan = ExecutionPlan::generic(
         TOOL,
-        json!({ "endpoint": endpoint, "dry_run": dry_run }).into(),
+        json!({ "endpoint": endpoint, "dryRun": dry_run }).into(),
     )
     .detailed(summary, delete_changes(&stale));
     let cleanup = if need == 0 {
@@ -688,7 +690,8 @@ async fn remediate(
     verb = "storage.remediate",
     data_mutation = true,
     role = "admin",
-    execute_gated = false,
+    core_planned = false,
+    dry_run_aware = true,
     tool_calls = ["system.health"],
     description = "Watermark cleanup: at or above the endpoint's high watermark (default 80%), delete the oldest Actions artifacts until usage would fall under the low watermark (default 70%), then start `cleanup_actions`. Below the high watermark it does nothing, so it is safe to run from an orca schedule."
 )]
@@ -1151,15 +1154,15 @@ mod tests {
         for (tool, args) in [
             (
                 "gitea.actions.artifacts.delete",
-                json!({"endpoint": "e", "dry_run": true}),
+                json!({"endpoint": "e", "dryRun": true}),
             ),
             (
                 "gitea.storage.remediate",
-                json!({"endpoint": "e", "dry_run": true}),
+                json!({"endpoint": "e", "dryRun": true}),
             ),
             (
                 "gitea.admin.cron.exec",
-                json!({"endpoint": "e", "task": "cleanup_actions", "dry_run": true}),
+                json!({"endpoint": "e", "task": "cleanup_actions", "dryRun": true}),
             ),
             ("gitea.storage.detail", json!({"endpoint": "e"})),
         ] {
