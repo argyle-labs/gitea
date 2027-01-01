@@ -3,7 +3,7 @@ name = "gitea"
 version = "0.0.0"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 edition = "2024"
-description = "Gitea plugin for orca — full REST API surface, Actions runner management and CI/PR state; deploy and gitea-dump backup/restore verbs defined but not implemented"
+description = "Gitea forge plugin for orca — implements the forge, change, release and runner host seams"
 build = "build.rs"
 
 [package.metadata.orca]
@@ -21,43 +21,29 @@ crate-type = ["rlib"]
 name = "gitea"
 path = "src/main.rs"
 
-# Gitea plugin. Typed client codegenned by progenitor from the vendored upstream
-# spec (`specs/gitea.openapi.json`, converted from Gitea's Swagger 2.0
-# `/swagger.v1.json` to OpenAPI 3.0). `build.rs` runs
-# `plugin_toolkit_build::openapi::generate_all_with_options` over the whole spec,
-# then `surface::openapi::generate` emits the `gitea.*` orca tool surface.
-#
-# This plugin also defines `gitea.deploy substrate=lxc|docker` and
-# `gitea.backup`/`gitea.restore` (meant to wrap `gitea dump`); none are
-# implemented yet and all always fail.
+# Typed client codegenned by progenitor from the vendored upstream spec
+# (`specs/gitea.openapi.json`, Gitea's Swagger 2.0 converted to OpenAPI 3.0).
 
 [dependencies]
-# The SOLE orca dependency (see proxmox for the full rationale). Tracks orca
-# `main` on the PUBLIC github mirror (never the Gitea instance); the committed
-# Cargo.lock pins the exact revision, so a build changes only when the lock does.
-plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "main", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
-
+# orca from the PUBLIC github mirror (never the Gitea instance), on the core
+# branch that adds the forge seam until it merges to `main`; the committed
+# Cargo.lock pins the exact revision.
+plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "feat/forge-seam", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
+orca        = { git = "https://github.com/argyle-labs/orca", branch = "feat/forge-seam", package = "orca" }
 serde       = { version = "1", features = ["derive"] }
 serde_json  = "1"
 thiserror   = "2"
 
 schemars    = { version = "1", features = ["derive"] }
 anyhow      = "1"
-semver      = "1"
 tokio       = { version = "1", features = ["rt", "time"] }
-# Reentrant NSS account lookups (getpwnam_r/getgrnam_r) without a subprocess.
-libc        = "0.2"
 
 [dev-dependencies]
 tokio    = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]
-plugin-toolkit-build = { git = "https://github.com/argyle-labs/orca", branch = "main", package = "orca-plugin-toolkit-build" }
+plugin-toolkit-build = { git = "https://github.com/argyle-labs/orca", branch = "feat/forge-seam", package = "orca-plugin-toolkit-build" }
 
-# Prototype spec→orca-surface generator inputs (same as proxmox).
-syn         = { version = "2", features = ["full", "extra-traits", "parsing", "printing"] }
-quote       = "1"
-proc-macro2 = "1"
 prettyplease = "0.2"
 regex       = "1"
 anyhow      = "1"

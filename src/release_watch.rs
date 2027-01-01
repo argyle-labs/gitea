@@ -1,6 +1,6 @@
 use plugin_toolkit::abi::BackendDef;
 use plugin_toolkit::contract::notification_source::{
-    DISMISS_OP, FixLink, Ingested, POLL_OP, Severity,
+    FixLink, Ingested, NotificationSourceSeam, Severity,
 };
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serde_json::Value;
@@ -20,7 +20,7 @@ pub fn backend_def() -> BackendDef {
         domain: "notification_source".to_string(),
         name: SOURCE.to_string(),
         kind: SOURCE.to_string(),
-        capabilities: vec![POLL_OP.to_string()],
+        capabilities: vec![NotificationSourceSeam::POLL.to_string()],
         invoke_prefix: PREFIX.to_string(),
         ..Default::default()
     }
@@ -29,10 +29,10 @@ pub fn backend_def() -> BackendDef {
 pub fn dispatcher(tool: &str, _args: Value) -> Option<std::result::Result<Value, Value>> {
     let op = tool.strip_prefix(PREFIX)?.strip_prefix('.')?;
     Some(match op {
-        POLL_OP => plugin_toolkit::reactor::block_on(poll())
+        NotificationSourceSeam::POLL => plugin_toolkit::reactor::block_on(poll())
             .and_then(|found| Ok(plugin_toolkit::serde_json::to_value(found)?))
             .map_err(|e| Value::String(format!("{e:#}"))),
-        DISMISS_OP => Ok(Value::Null),
+        NotificationSourceSeam::DISMISS_AT_SOURCE => Ok(Value::Null),
         other => Err(Value::String(format!("unknown {SOURCE} op {other:?}"))),
     })
 }
@@ -136,13 +136,13 @@ async fn endpoint_alerts(endpoint: &str, now: i64) -> Result<Vec<Ingested>> {
     let cfg = crate::tools::resolve_config(endpoint).await?;
     let runs = release_runs(&cfg, DEFAULT_ORG, now - RUN_WINDOW_SECS, None, now).await?;
     let failed = with_failures(&cfg, latest_failures(&runs)).await;
-    let drafts = list_releases(&cfg, DEFAULT_ORG, true, None, now).await?;
-    if !drafts.notes.is_empty() {
-        bail!("draft scan incomplete: {}", drafts.notes.join("; "));
+    let (drafts, notes) = list_releases(&cfg, DEFAULT_ORG, true, None, now).await?;
+    if !notes.is_empty() {
+        bail!("draft scan incomplete: {}", notes.join("; "));
     }
     let mut out: Vec<Ingested> = failed.iter().map(|r| run_alert(endpoint, r)).collect();
     out.extend(
-        stale_drafts(&drafts.releases, STALE_DRAFT_SECS)
+        stale_drafts(&drafts, STALE_DRAFT_SECS)
             .into_iter()
             .map(|d| draft_alert(endpoint, d)),
     );

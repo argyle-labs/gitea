@@ -7,16 +7,15 @@ use plugin_toolkit::contract::BoxFuture;
 use plugin_toolkit::contract::diagnostics::{
     DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, RepairSpec, Severity,
 };
-use plugin_toolkit::contract::plan::{ExecutionPlan, PlannedChange};
+use plugin_toolkit::contract::plan::ExecutionPlan;
 use plugin_toolkit::prelude::*;
-use plugin_toolkit::serde_json::{Value, json};
-use plugin_toolkit::time::Timestamp;
+use plugin_toolkit::serde_json::json;
 use std::time::{Duration, Instant};
 
 use crate::Config;
 use crate::artifacts::{
-    ArtifactPruneOutput, CLEANUP_TASK, HOUR_SECS, Listing, StaleArtifact, all_repos,
-    delete_artifacts, delete_changes, list_stale, repo_page, run_cron,
+    ArtifactPruneOutput, CLEANUP_TASK, Listing, StaleArtifact, all_repos, delete_artifacts,
+    delete_changes, list_stale, repo_page, run_cron,
 };
 use crate::runner::api::verified_client;
 use crate::tools::GiteaEndpoint;
@@ -223,45 +222,7 @@ pub fn per_repo(artifacts: &[StaleArtifact]) -> Vec<RepoArtifacts> {
     out
 }
 
-pub fn parse_disk(health: &Value) -> std::result::Result<DiskUsage, String> {
-    match health.get("disk") {
-        None | Some(Value::Null) => Err("system.health reported no disk".to_string()),
-        Some(d) => plugin_toolkit::serde_json::from_value(d.clone())
-            .map_err(|e| format!("system.health disk: {e}")),
-    }
-}
-
 pub const DISK_UNAVAILABLE_IN_BACKGROUND: &str = "unavailable from background diagnostics";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Invoke {
-    User,
-    Background,
-}
-
-async fn host_disk(system: Option<&str>, invoke: Invoke) -> (Option<DiskUsage>, Option<String>) {
-    if invoke == Invoke::Background {
-        return (None, Some(DISK_UNAVAILABLE_IN_BACKGROUND.to_string()));
-    }
-    let Some(id) = system.map(str::to_string) else {
-        return (
-            None,
-            Some("endpoint has no host_system; disk usage unknown".to_string()),
-        );
-    };
-    let called = tokio::task::spawn_blocking(move || {
-        plugin_toolkit::tool_call::call_json("system.health", json!({ "id": id }))
-    })
-    .await;
-    match called {
-        Ok(Ok(v)) => match parse_disk(&v) {
-            Ok(d) => (Some(d), None),
-            Err(e) => (None, Some(e)),
-        },
-        Ok(Err(e)) => (None, Some(format!("system.health: {e:#}"))),
-        Err(e) => (None, Some(format!("system.health: {e}"))),
-    }
-}
 
 async fn org_repos(
     cfg: &Config,
@@ -308,12 +269,7 @@ struct Scan {
     artifacts: Vec<StaleArtifact>,
 }
 
-async fn scan(
-    endpoint: &str,
-    org: Option<&str>,
-    deadline: Instant,
-    invoke: Invoke,
-) -> Result<Scan> {
+async fn scan(endpoint: &str, org: Option<&str>, deadline: Instant) -> Result<Scan> {
     let row = crate::tools::endpoint_db::require(endpoint)?;
     let watermarks = Watermarks::from_endpoint(&row)?;
     let cfg = crate::tools::resolve_config(endpoint).await?;
@@ -324,7 +280,7 @@ async fn scan(
         unreached: rest,
     } = list_stale(&cfg, &repos, i64::MAX, None, deadline).await?;
     unreached.splice(0..0, rest);
-    let (disk, disk_error) = host_disk(row.host_system.as_deref(), invoke).await;
+    let (disk, disk_error) = (None, Some(DISK_UNAVAILABLE_IN_BACKGROUND.to_string()));
     let artifact_bytes: i64 = artifacts.iter().map(|a| a.bytes).sum();
     let uploaded_24h = artifacts
         .iter()
@@ -361,114 +317,6 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(BUDGET_SECS)
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct StorageDetailArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Only repos owned by this org or user.
-    #[arg(long)]
-    #[serde(default)]
-    pub org: Option<String>,
-}
-
-#[orca_tool(
-    id = "075354b0-98f1-74e1-8910-eb87c3c1f006",
-    domain = "gitea",
-    verb = "storage.detail",
-    role = "admin",
-    tool_calls = ["system.health"],
-    description = "Actions artifact count and bytes per repo, disk usage of the host running Gitea, watermark pressure and the artifact retention check."
-)]
-pub async fn gitea_storage_detail(args: StorageDetailArgs, ctx: &ToolCtx) -> Result<StorageReport> {
-    require_admin("gitea.storage.detail", ctx)?;
-    Ok(scan(
-        &args.endpoint,
-        args.org.as_deref(),
-        deadline(),
-        Invoke::User,
-    )
-    .await?
-    .report)
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct ArtifactDeleteArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Only repos owned by this org or user; omitted, every repo.
-    #[arg(long)]
-    #[serde(default)]
-    pub org: Option<String>,
-    /// Delete artifacts older than this many hours.
-    #[arg(long, default_value_t = 24)]
-    #[serde(default = "default_older_than_hours")]
-    pub older_than_hours: u32,
-    /// Artifact name pattern; `*` matches any run of characters.
-    #[arg(long)]
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Return the plan and change nothing. Omitted, applies.
-    #[arg(long)]
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-fn default_older_than_hours() -> u32 {
-    24
-}
-
-#[orca_tool(
-    id = "ea401c44-7dcb-72c6-964f-dfdafb7d4209",
-    domain = "gitea",
-    verb = "actions.artifacts.delete",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Delete Actions artifacts older than N hours, optionally by name pattern and org, then start `cleanup_actions` to free their storage."
-)]
-pub async fn gitea_actions_artifacts_delete(
-    args: ArtifactDeleteArgs,
-    ctx: &ToolCtx,
-) -> Result<ArtifactPruneOutput> {
-    const TOOL: &str = "gitea.actions.artifacts.delete";
-    require_admin(TOOL, ctx)?;
-    let deadline = deadline();
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    let (repos, mut unreached) = org_repos(&cfg, args.org.as_deref(), deadline).await?;
-    let cutoff = Timestamp::now().unix_seconds() - i64::from(args.older_than_hours) * HOUR_SECS;
-    let Listing {
-        stale,
-        unlisted,
-        unreached: rest,
-    } = list_stale(&cfg, &repos, cutoff, args.name.as_deref(), deadline).await?;
-    unreached.splice(0..0, rest);
-    let bytes = stale.iter().map(|a| a.bytes).sum();
-    let plan = ExecutionPlan::generic(TOOL, plugin_toolkit::serde_json::to_value(&args)?.into())
-        .detailed(
-            format!(
-                "delete {} artifact(s) ({bytes} bytes) older than {} hour(s), then run {CLEANUP_TASK}",
-                stale.len(),
-                args.older_than_hours
-            ),
-            delete_changes(&stale),
-        );
-    apply(
-        cfg,
-        plan,
-        stale,
-        bytes,
-        unlisted,
-        unreached,
-        args.dry_run,
-        deadline,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn apply(
     cfg: Config,
     plan: ExecutionPlan,
@@ -476,11 +324,10 @@ async fn apply(
     bytes: i64,
     unlisted: Vec<String>,
     mut unreached: Vec<String>,
-    dry_run: bool,
     deadline: Instant,
 ) -> Result<ArtifactPruneOutput> {
     let mut out = ArtifactPruneOutput {
-        dry_run,
+        dry_run: false,
         plan,
         bytes,
         deleted: vec![],
@@ -490,10 +337,6 @@ async fn apply(
         cleanup_started: None,
         cleanup_error: None,
     };
-    if dry_run {
-        out.unreached = unreached;
-        return Ok(out);
-    }
     let done = delete_artifacts(&cfg, &stale, deadline).await?;
     out.deleted = done.deleted;
     out.failed = done.failed;
@@ -503,99 +346,6 @@ async fn apply(
     out.cleanup_started = Some(started);
     out.cleanup_error = error;
     Ok(out)
-}
-
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
-)]
-#[serde(rename_all = "snake_case")]
-#[value(rename_all = "snake_case")]
-pub enum CronTask {
-    CleanupActions,
-    DeleteOldActions,
-    ArchiveCleanup,
-    CleanupPackages,
-}
-
-impl CronTask {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CleanupActions => "cleanup_actions",
-            Self::DeleteOldActions => "delete_old_actions",
-            Self::ArchiveCleanup => "archive_cleanup",
-            Self::CleanupPackages => "cleanup_packages",
-        }
-    }
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct CronExecArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Gitea admin cron task to start.
-    #[arg(long, value_enum)]
-    pub task: CronTask,
-    /// Return the plan and change nothing. Omitted, applies.
-    #[arg(long)]
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CronExecOutput {
-    pub dry_run: bool,
-    pub plan: ExecutionPlan,
-    pub started: bool,
-}
-
-#[orca_tool(
-    id = "044ed93d-926b-7f0d-ba78-a8bf3d784048",
-    domain = "gitea",
-    verb = "admin.cron.exec",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Start a Gitea admin cron task now (`POST /admin/cron/{task}`). Needs a token with the write:admin scope."
-)]
-pub async fn gitea_admin_cron_exec(args: CronExecArgs, ctx: &ToolCtx) -> Result<CronExecOutput> {
-    const TOOL: &str = "gitea.admin.cron.exec";
-    require_admin(TOOL, ctx)?;
-    let task = args.task.as_str();
-    let plan = ExecutionPlan::generic(TOOL, plugin_toolkit::serde_json::to_value(&args)?.into())
-        .detailed(
-            format!("start Gitea cron task {task}"),
-            vec![PlannedChange::new(task, "start-cron-task")],
-        );
-    if args.dry_run {
-        return Ok(CronExecOutput {
-            dry_run: true,
-            plan,
-            started: false,
-        });
-    }
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    match run_cron(&cfg, task, deadline()).await? {
-        (true, _) => Ok(CronExecOutput {
-            dry_run: false,
-            plan,
-            started: true,
-        }),
-        (false, error) => bail!(error.unwrap_or_else(|| format!("{task}: not started"))),
-    }
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct StorageRemediateArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Return the plan and change nothing. Omitted, applies.
-    #[arg(long)]
-    #[serde(default)]
-    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -612,18 +362,14 @@ pub struct StorageRemediateOutput {
     pub cleanup: ArtifactPruneOutput,
 }
 
-async fn remediate(
-    endpoint: &str,
-    dry_run: bool,
-    invoke: Invoke,
-) -> Result<StorageRemediateOutput> {
-    const TOOL: &str = "gitea.storage.remediate";
+async fn remediate(endpoint: &str) -> Result<StorageRemediateOutput> {
+    const TOOL: &str = "gitea.storage.repair";
     let deadline = deadline();
     let Scan {
         cfg,
         report,
         artifacts,
-    } = scan(endpoint, None, deadline, invoke).await?;
+    } = scan(endpoint, None, deadline).await?;
     let need = bytes_to_free(
         report.disk.as_ref(),
         report.artifact_bytes,
@@ -644,14 +390,11 @@ async fn remediate(
             report.watermarks.low
         )
     };
-    let plan = ExecutionPlan::generic(
-        TOOL,
-        json!({ "endpoint": endpoint, "dryRun": dry_run }).into(),
-    )
-    .detailed(summary, delete_changes(&stale));
+    let plan = ExecutionPlan::generic(TOOL, json!({ "endpoint": endpoint }).into())
+        .detailed(summary, delete_changes(&stale));
     let cleanup = if need == 0 {
         ArtifactPruneOutput {
-            dry_run,
+            dry_run: false,
             plan,
             bytes: 0,
             deleted: vec![],
@@ -669,7 +412,6 @@ async fn remediate(
             bytes,
             report.unlisted,
             report.unreached,
-            dry_run,
             deadline,
         )
         .await?
@@ -682,25 +424,6 @@ async fn remediate(
         need_bytes: need,
         cleanup,
     })
-}
-
-#[orca_tool(
-    id = "9ed4b827-6f6b-7cc4-8f2c-40196459dac1",
-    domain = "gitea",
-    verb = "storage.remediate",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    tool_calls = ["system.health"],
-    description = "Watermark cleanup: at or above the endpoint's high watermark (default 80%), delete the oldest Actions artifacts until usage would fall under the low watermark (default 70%), then start `cleanup_actions`. Below the high watermark it does nothing, so it is safe to run from an orca schedule."
-)]
-pub async fn gitea_storage_remediate(
-    args: StorageRemediateArgs,
-    ctx: &ToolCtx,
-) -> Result<StorageRemediateOutput> {
-    require_admin("gitea.storage.remediate", ctx)?;
-    remediate(&args.endpoint, args.dry_run, Invoke::User).await
 }
 
 fn gb(bytes: i64) -> String {
@@ -790,7 +513,7 @@ async fn diagnose() -> Vec<Finding> {
     };
     let mut out = Vec::new();
     for ep in endpoints.into_iter().filter(|e| e.enabled) {
-        match scan(&ep.name, None, deadline(), Invoke::Background).await {
+        match scan(&ep.name, None, deadline()).await {
             Ok(s) => {
                 out.push(pressure_finding(&s.report));
                 out.push(retention_finding(&s.report));
@@ -822,7 +545,7 @@ async fn repair(args: RepairArgs) -> RepairOutcome {
     else {
         return fail(format!("unknown gitea repair '{}'", args.repair_id));
     };
-    match remediate(endpoint, false, Invoke::Background).await {
+    match remediate(endpoint).await {
         Ok(o) => RepairOutcome {
             id: args.repair_id.clone(),
             provider: PROVIDER.to_string(),
@@ -869,13 +592,6 @@ impl DiagnosticsProvider for GiteaDiagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn host_disk_callers_declare_the_system_health_tool_call() {
-        use plugin_toolkit::contract::OrcaToolDef;
-        assert_eq!(GiteaStorageDetail::TOOL_CALLS, ["system.health"]);
-        assert_eq!(GiteaStorageRemediate::TOOL_CALLS, ["system.health"]);
-    }
 
     fn disk(used_pct: u8, total_gb: u64, avail_gb: u64) -> DiskUsage {
         DiskUsage {
@@ -1019,35 +735,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parses_disk_from_system_health() {
-        let v = json!({"healthy": true, "disk": {"path": "/", "totalGb": 211, "availGb": 0, "usedPct": 100}});
-        assert_eq!(parse_disk(&v).unwrap(), disk(100, 211, 0));
-        assert!(parse_disk(&json!({"disk": null})).is_err());
-        assert!(parse_disk(&json!({})).is_err());
-    }
-
-    #[tokio::test]
-    async fn disk_is_unknown_without_a_host_system() {
-        let (d, e) = host_disk(None, Invoke::User).await;
-        assert!(d.is_none());
-        assert!(e.unwrap().contains("host_system"));
-    }
-
-    #[tokio::test]
-    async fn disk_probe_outside_orca_reports_why() {
-        let (d, e) = host_disk(Some("sys"), Invoke::User).await;
-        assert!(d.is_none());
-        assert!(e.unwrap().contains("system.health"));
-    }
-
-    #[tokio::test]
-    async fn background_diagnostics_skip_the_tool_call_and_say_so() {
-        let (d, e) = host_disk(Some("sys"), Invoke::Background).await;
-        assert!(d.is_none());
-        assert_eq!(e.as_deref(), Some(DISK_UNAVAILABLE_IN_BACKGROUND));
-    }
-
     fn report(pressure: Pressure, flagged: bool) -> StorageReport {
         StorageReport {
             endpoint: "home".into(),
@@ -1108,73 +795,5 @@ mod tests {
         .await;
         assert!(!o.ok);
         assert!(o.message.contains("unknown gitea repair"));
-    }
-
-    #[test]
-    fn cron_tasks_map_to_gitea_names_and_need_admin() {
-        assert_eq!(CronTask::CleanupActions.as_str(), "cleanup_actions");
-        assert_eq!(CronTask::DeleteOldActions.as_str(), "delete_old_actions");
-        assert_eq!(CronTask::ArchiveCleanup.as_str(), "archive_cleanup");
-        assert_eq!(CronTask::CleanupPackages.as_str(), "cleanup_packages");
-        let a: CronExecArgs = plugin_toolkit::serde_json::from_value(
-            json!({"endpoint": "e", "task": "cleanup_packages"}),
-        )
-        .unwrap();
-        assert_eq!(a.task, CronTask::CleanupPackages);
-        for tool in [
-            "gitea.admin.cron.exec",
-            "gitea.storage.detail",
-            "gitea.storage.remediate",
-            "gitea.actions.artifacts.delete",
-        ] {
-            assert_eq!(
-                plugin_toolkit::tool_registry::registered_tools()
-                    .iter()
-                    .find(|t| t.name() == tool)
-                    .map(|t| t.required_role()),
-                Some("admin"),
-                "{tool}"
-            );
-        }
-    }
-
-    #[test]
-    fn delete_defaults_to_a_day_and_execute() {
-        let a: ArtifactDeleteArgs =
-            plugin_toolkit::serde_json::from_value(json!({"endpoint": "e"})).unwrap();
-        assert_eq!(a.older_than_hours, 24);
-        assert!(a.name.is_none() && a.org.is_none() && !a.dry_run);
-    }
-
-    #[tokio::test]
-    async fn dry_runs_without_admin_caller_are_refused() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
-            plugin_toolkit::contract::config::OrcaEnv::default(),
-        );
-        for (tool, args) in [
-            (
-                "gitea.actions.artifacts.delete",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            (
-                "gitea.storage.remediate",
-                json!({"endpoint": "e", "dryRun": true}),
-            ),
-            (
-                "gitea.admin.cron.exec",
-                json!({"endpoint": "e", "task": "cleanup_actions", "dryRun": true}),
-            ),
-            ("gitea.storage.detail", json!({"endpoint": "e"})),
-        ] {
-            let err = plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == tool)
-                .unwrap()
-                .run_json(args, &ctx)
-                .await
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("permission denied"), "{tool}: {err}");
-        }
     }
 }

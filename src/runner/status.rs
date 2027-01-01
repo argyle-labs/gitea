@@ -5,7 +5,7 @@ use plugin_toolkit::contract::runner_host::{
 use plugin_toolkit::prelude::*;
 
 use super::api;
-use super::health::GiteaRunnerView;
+use super::api::GiteaRunnerView;
 
 pub struct GiteaRunnerHost;
 

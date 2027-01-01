@@ -1,21 +1,12 @@
-//! Dynamic (subprocess) entrypoint for the gitea plugin.
-//!
-//! gitea is a tools-only plugin: the generated `gitea.*` REST surface plus the
-//! hand-written `gitea.deploy` / `gitea.backup` / `gitea.restore` verbs and the
-//! endpoint-registry CRUD, plus a `notification_source` backend for release
-//! failures and stale drafts, and one `gitea` `diagnostics` provider for
-//! storage pressure and open PRs with failing CI. Built on the typed [`Plugin`]
-//! builder.
-//!
-//! `gitea::link_anchor()` force-links the `gitea` **lib** crate so its
-//! `#[orca_tool]` inventory registers — a bin that never references the lib would
-//! link none of it (empty tool surface).
+//! Subprocess entrypoint for the gitea plugin: the endpoint registry plus the
+//! forge, change, release and runner host seams, a release notification source
+//! and a diagnostics provider.
 plugin_toolkit::instrument::bootstrap!();
-use plugin_toolkit::plugin::Plugin;
+use plugin_toolkit::plugin::PluginServer;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     gitea::link_anchor();
-    Plugin::named("gitea")
+    PluginServer::named("gitea", plugin_toolkit::plugin_version!())
         .tools(["gitea."])
         .backend(
             gitea::release_watch::backend_def(),
@@ -23,5 +14,8 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
         )
         .diagnostics(gitea::storage::GiteaDiagnostics)
         .runner_host(gitea::runner::status::GiteaRunnerHost)
+        .forge(gitea::forge::GiteaForge)
+        .change_host(gitea::forge::GiteaForge)
+        .release_host(gitea::forge::GiteaForge)
         .serve()
 }

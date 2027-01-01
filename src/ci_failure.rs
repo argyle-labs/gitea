@@ -1,13 +1,12 @@
 //! Why CI failed, without reading Gitea by hand.
 //!
-//! `gitea.ci.failure` resolves a PR, commit or run to its failed Actions jobs
-//! and returns each with its failed step, link and the error lines pulled from
-//! its log ([`crate::log_excerpt`]). `gitea.ci.log` pages one job's cleaned
-//! log. [`diagnose`] reports every open PR whose CI is failing as a
+//! Resolves a commit to its failed Actions jobs, each with its failed step,
+//! link and the error lines pulled from its log ([`crate::log_excerpt`]).
+//! [`diagnose`] reports every open PR whose CI is failing as a
 //! finding of the plugin's one `gitea` diagnostics provider naming the failed checks and linking the first one;
 //! findings carry no log text.
 //!
-//! Every string a tool or finding returns passes through [`LogScrubber`] once,
+//! Every string a finding returns passes through [`LogScrubber`] once,
 //! at the output boundary.
 
 use std::num::NonZeroUsize;
@@ -20,7 +19,7 @@ use plugin_toolkit::time::Timestamp;
 use crate::Config;
 use crate::ci::{self, PrCheck, split_repo};
 use crate::generated::types;
-use crate::log_excerpt::{self, ErrorExcerpt, Extracted, LogPage, LogScrubber};
+use crate::log_excerpt::{self, ErrorExcerpt, Extracted, LogScrubber};
 use crate::runner::api::{self as runner_api, status_error_needing};
 
 const PROVIDER: &str = "gitea";
@@ -28,8 +27,6 @@ const PROVIDER: &str = "gitea";
 pub(crate) const READ_SCOPE: &str = "the read:repository scope";
 const RUNS_PAGE: i64 = 20;
 const JOBS_PAGE: i64 = 50;
-/// Logs read per `gitea.ci.failure` call.
-const MAX_LOGS: usize = 10;
 /// The tail of a job log that is read; errors cluster at the end.
 pub const LOG_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 const LOG_TAIL_RANGE: &str = "bytes=-8388608";
@@ -160,28 +157,6 @@ fn page_note(what: &str, read: usize, total: Option<i64>) -> Option<String> {
     total
         .filter(|t| usize::try_from(*t).is_ok_and(|t| t > read))
         .map(|t| format!("{what}: read {read} of {t}; the rest are not inspected"))
-}
-
-async fn fetch_pr_head(cfg: &Config, repo: &str, number: i64) -> Result<String> {
-    let (o, r) = split_repo(repo)?;
-    let what = format!("read PR {repo}#{number}");
-    runner_api::verified_generated_client(cfg)?
-        .repo_get_pull_request(o, r, number)
-        .await
-        .map_err(|e| api_error(&what, &e))?
-        .into_inner()
-        .head
-        .and_then(|h| h.sha)
-        .ok_or_else(|| anyhow!("{what}: PR has no head commit"))
-}
-
-async fn fetch_run(cfg: &Config, repo: &str, run: i64) -> Result<types::ActionWorkflowRun> {
-    let (o, r) = split_repo(repo)?;
-    Ok(runner_api::verified_generated_client(cfg)?
-        .get_workflow_run(o, r, run)
-        .await
-        .map_err(|e| api_error(&format!("read run {run} of {repo}"), &e))?
-        .into_inner())
 }
 
 async fn fetch_runs_for_sha(
@@ -330,43 +305,25 @@ impl CiFailureOutput {
     }
 }
 
-enum Target {
-    Sha(String),
-    Run(i64),
-}
-
 /// The failed checks of `target` with up to `max_logs` job logs read for
 /// their errors.
 async fn failures(
     cfg: &Config,
     repo: &str,
-    target: Target,
+    sha: String,
     max_logs: usize,
 ) -> Result<CiFailureOutput> {
     let mut notes = Vec::new();
-    let (sha, runs, checks, state) = match target {
-        Target::Run(id) => {
-            let run = fetch_run(cfg, repo, id).await?;
-            (
-                run.head_sha.clone().unwrap_or_default(),
-                vec![run],
-                Vec::new(),
-                None,
-            )
-        }
-        Target::Sha(sha) => {
-            let (raw, total) = ci::fetch_combined_status(cfg, repo, &sha).await?;
-            let status = ci::pr_ci(raw, total);
-            notes.extend(status.note);
-            let runs = fetch_runs_for_sha(cfg, repo, &sha).await?;
-            notes.extend(page_note(
-                &format!("runs of {sha}"),
-                runs.workflow_runs.len(),
-                runs.total_count,
-            ));
-            (sha, runs.workflow_runs, status.checks, Some(status.state))
-        }
-    };
+    let (raw, total) = ci::fetch_combined_status(cfg, repo, &sha).await?;
+    let status = ci::pr_ci(raw, total);
+    notes.extend(status.note);
+    let runs = fetch_runs_for_sha(cfg, repo, &sha).await?;
+    notes.extend(page_note(
+        &format!("runs of {sha}"),
+        runs.workflow_runs.len(),
+        runs.total_count,
+    ));
+    let (runs, checks, state) = (runs.workflow_runs, status.checks, Some(status.state));
     let mut jobs = Vec::new();
     for run in runs.iter().filter_map(|r| r.id) {
         match fetch_run_jobs(cfg, repo, run).await {
@@ -388,7 +345,7 @@ async fn failures(
         let Some(job) = f.job_id else { continue };
         if read >= max_logs {
             f.error = Some(format!(
-                "log not read: only {max_logs} logs are read per call; use gitea.ci.log --job {job}"
+                "log not read: only {max_logs} logs are read per call; open job {job}"
             ));
             continue;
         }
@@ -397,9 +354,7 @@ async fn failures(
             Ok(log) => {
                 let Extracted { errors, truncated } = log_excerpt::extract(&log.text, &scrub);
                 if errors.is_empty() {
-                    f.error = Some(format!(
-                        "no known error pattern in the log; use gitea.ci.log --job {job}"
-                    ));
+                    f.error = Some(format!("no known error pattern in the log of job {job}"));
                 }
                 f.errors = errors;
                 f.truncated = truncated || log.truncated;
@@ -415,99 +370,6 @@ async fn failures(
         notes,
     }
     .scrubbed(&scrub))
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct CiFailureArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Repository (`owner/name`).
-    #[arg(long)]
-    pub repo: String,
-    /// Pull request number; its head commit is inspected.
-    #[arg(long)]
-    #[serde(default)]
-    pub pr: Option<i64>,
-    /// Commit SHA.
-    #[arg(long)]
-    #[serde(default)]
-    pub sha: Option<String>,
-    /// Actions run id.
-    #[arg(long)]
-    #[serde(default)]
-    pub run: Option<i64>,
-}
-
-#[orca_tool(
-    id = "019b5b2c-4a10-7d4e-9f1a-6c2e8d0b3a71",
-    domain = "gitea",
-    verb = "ci.failure",
-    role = "admin",
-    description = "Why CI failed for a PR, commit or Actions run: each failed check with its job, failed step, link and the error lines from its log (scrubbed, bounded)."
-)]
-pub async fn gitea_ci_failure(args: CiFailureArgs, _ctx: &ToolCtx) -> Result<CiFailureOutput> {
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    let target = match (args.pr, args.sha, args.run) {
-        (Some(pr), None, None) => Target::Sha(fetch_pr_head(&cfg, &args.repo, pr).await?),
-        (None, Some(sha), None) => Target::Sha(sha),
-        (None, None, Some(run)) => Target::Run(run),
-        _ => bail!("give exactly one of --pr, --sha or --run"),
-    };
-    failures(&cfg, &args.repo, target, MAX_LOGS).await
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct CiLogArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Repository (`owner/name`).
-    #[arg(long)]
-    pub repo: String,
-    /// Actions job id (`jobId` in `gitea.ci.failure`).
-    #[arg(long)]
-    pub job: i64,
-    /// First line to return, 0-based, within the log tail that is read.
-    #[arg(long)]
-    #[serde(default)]
-    pub offset: Option<usize>,
-    /// Lines to return (1-2000, default 500).
-    #[arg(long)]
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct CiLogOutput {
-    pub job_id: i64,
-    /// Only the log's last 8 MiB were read; line numbers count from there.
-    pub truncated: bool,
-    #[serde(flatten)]
-    pub page: LogPage,
-}
-
-#[orca_tool(
-    id = "019b5b2c-4a10-7f02-8b3d-1e5a9c7f2d48",
-    domain = "gitea",
-    verb = "ci.log",
-    role = "admin",
-    description = "One page of an Actions job log (its last 8 MiB) with runner timestamps and colour removed and secrets scrubbed."
-)]
-pub async fn gitea_ci_log(args: CiLogArgs, _ctx: &ToolCtx) -> Result<CiLogOutput> {
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    let log = fetch_job_log(&cfg, &args.repo, args.job).await?;
-    Ok(CiLogOutput {
-        job_id: args.job,
-        truncated: log.truncated,
-        page: log_excerpt::page(
-            &log.text,
-            args.offset.unwrap_or(0),
-            args.limit,
-            &scrubber(&cfg),
-        ),
-    })
 }
 
 /// A failing PR as a finding: the failed checks and a link, never log text,
@@ -530,10 +392,7 @@ pub fn pr_finding(endpoint: &str, pr: &ci::PrView, out: &CiFailureOutput) -> Fin
         provider: PROVIDER.to_string(),
         severity: Severity::Warn,
         title: format!("{}#{} CI failing: {checks}", pr.repo, pr.number),
-        detail: format!(
-            "failed: {checks}; run gitea.ci.failure --repo {} --pr {} for the errors, or open {link}",
-            pr.repo, pr.number
-        ),
+        detail: format!("failed: {checks}; open {link}"),
         repair: None,
     }
 }
@@ -614,9 +473,7 @@ async fn diagnose_endpoint(endpoint: &str, deadline: tokio::time::Instant) -> Ve
                 return Err(PastDeadline);
             };
             let sha = pr.head_sha.clone().unwrap_or_default();
-            match tokio::time::timeout_at(deadline, failures(cfg, &pr.repo, Target::Sha(sha), 0))
-                .await
-            {
+            match tokio::time::timeout_at(deadline, failures(cfg, &pr.repo, sha, 0)).await {
                 Ok(Ok(f)) => Ok(pr_finding(endpoint, pr, &f)),
                 Ok(Err(e)) => Ok(scan_error(
                     format!("pr-ci:{endpoint}:{}#{}", pr.repo, pr.number),
@@ -799,7 +656,7 @@ mod tests {
         assert_eq!(f.title, "o/r#4 CI failing: lint");
         assert_eq!(
             f.detail,
-            "failed: lint; run gitea.ci.failure --repo o/r --pr 4 for the errors, or open https://g.test/o/r/actions/runs/5/jobs/0"
+            "failed: lint; open https://g.test/o/r/actions/runs/5/jobs/0"
         );
         assert!(!f.detail.contains("E0425"));
     }

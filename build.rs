@@ -7,7 +7,6 @@
 
 fn main() {
     let specs_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("specs");
-    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
 
     // Gitea returns bodies directly (no `{"data": …}` envelope like PVE), speaks
     // real JSON booleans/numbers, and its converted spec is clean OpenAPI 3.0 —
@@ -22,9 +21,4 @@ fn main() {
         },
     )
     .expect("gitea openapi codegen");
-
-    // Writes surface as `role = "admin"`; `x-orca-*` spec markers adjust per
-    // operation (see `plugin_toolkit_build::surface`).
-    plugin_toolkit_build::surface::openapi::generate(&specs_dir, &out_dir, "gitea")
-        .expect("gitea surface codegen");
 }

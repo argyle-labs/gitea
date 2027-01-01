@@ -8,10 +8,9 @@ use plugin_toolkit::time::Timestamp;
 use serde::de::DeserializeOwned;
 
 use crate::Config;
-use crate::ci::{CiJob, StuckKind, classify_queued, job_view, split_repo};
+use crate::ci::split_repo;
 use crate::generated::types;
-use crate::runner::api::{self as runner_api, runner_view};
-use crate::runner::health::GiteaRunnerView;
+use crate::runner::api as runner_api;
 
 pub const DEFAULT_ORG: &str = "argyle-labs";
 pub const RELEASE_WORKFLOWS: [&str; 2] = ["release.yml", "release-draft.yml"];
@@ -21,8 +20,6 @@ const PARALLEL: usize = 4;
 const REPO_CACHE_TTL: Duration = Duration::from_secs(120);
 const LOG_TAIL_LINES: usize = 20;
 const LOG_LINE_CHARS: usize = 400;
-const DEFAULT_SINCE_SECS: i64 = 24 * 3600;
-const SETUP_FAILURE_WINDOW_SECS: i64 = 24 * 3600;
 
 fn encode(s: &str) -> String {
     plugin_toolkit::url::encode(s)
@@ -225,7 +222,7 @@ pub async fn list_releases(
     draft_only: bool,
     kind: Option<ReleaseKind>,
     now: i64,
-) -> Result<ReleaseListOutput> {
+) -> Result<(Vec<ReleaseView>, Vec<String>)> {
     let repos = org_repos(cfg, org).await?;
     let fetched = bounded(repos, |repo| async move {
         let got = repo_releases(cfg, &repo, draft_only).await;
@@ -240,61 +237,7 @@ pub async fn list_releases(
             Err(e) => notes.push(format!("{repo}: {e:#}")),
         }
     }
-    Ok(ReleaseListOutput {
-        org: org.to_string(),
-        releases: select_releases(views, draft_only, kind),
-        notes,
-    })
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct ReleaseListArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Organization to scan (default argyle-labs).
-    #[arg(long)]
-    #[serde(default)]
-    pub org: Option<String>,
-    /// Only unpublished drafts (default true).
-    #[arg(long)]
-    #[serde(default)]
-    pub draft_only: Option<bool>,
-    /// Only rc or stable releases.
-    #[arg(long, value_enum)]
-    #[serde(default)]
-    pub kind: Option<ReleaseKind>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseListOutput {
-    pub org: String,
-    pub releases: Vec<ReleaseView>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
-}
-
-#[orca_tool(
-    id = "93743a95-e59a-7080-9f6b-a083e77119bb",
-    domain = "gitea",
-    verb = "release.list",
-    role = "read",
-    description = "Draft and unpublished releases across an organization."
-)]
-pub async fn gitea_release_list(
-    args: ReleaseListArgs,
-    _ctx: &ToolCtx,
-) -> Result<ReleaseListOutput> {
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    list_releases(
-        &cfg,
-        args.org.as_deref().unwrap_or(DEFAULT_ORG),
-        args.draft_only.unwrap_or(true),
-        args.kind,
-        Timestamp::now().unix_seconds(),
-    )
-    .await
+    Ok((select_releases(views, draft_only, kind), notes))
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -340,26 +283,6 @@ pub fn release_workflow(path: &str) -> Option<&'static str> {
 
 pub fn tag_of(path: &str) -> Option<String> {
     path.split_once("@refs/tags/").map(|(_, t)| t.to_string())
-}
-
-pub fn parse_since(since: Option<&str>, now: i64) -> Result<i64> {
-    let Some(s) = since.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(now - DEFAULT_SINCE_SECS);
-    };
-    if let Ok(t) = Timestamp::parse_rfc3339(s) {
-        return Ok(t.unix_seconds());
-    }
-    let (n, unit) = s.split_at(s.len() - 1);
-    let scale = match unit {
-        "m" => 60,
-        "h" => 3600,
-        "d" => 86_400,
-        _ => bail!("since must be RFC3339 or a span like 90m, 24h, 7d; got {s:?}"),
-    };
-    let n: i64 = n
-        .parse()
-        .map_err(|_| anyhow!("since must be RFC3339 or a span like 90m, 24h, 7d; got {s:?}"))?;
-    Ok(now - n * scale)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -538,17 +461,6 @@ pub async fn run_failure(cfg: &Config, run: &ReleaseRun) -> RunFailure {
     }
 }
 
-pub async fn list_release_runs(
-    cfg: &Config,
-    org: &str,
-    since: i64,
-    status: Option<&str>,
-    now: i64,
-) -> Result<Vec<ReleaseRun>> {
-    let runs = release_runs(cfg, org, since, status, now).await?;
-    Ok(with_failures(cfg, runs).await)
-}
-
 pub async fn release_runs(
     cfg: &Config,
     org: &str,
@@ -586,318 +498,6 @@ pub async fn with_failures(cfg: &Config, runs: Vec<ReleaseRun>) -> Vec<ReleaseRu
     .await
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct ReleaseRunsArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Organization to scan (default argyle-labs).
-    #[arg(long)]
-    #[serde(default)]
-    pub org: Option<String>,
-    /// RFC3339 time or span such as 90m, 24h, 7d (default 24h).
-    #[arg(long)]
-    #[serde(default)]
-    pub since: Option<String>,
-    /// Status or conclusion, e.g. in_progress, queued, failure, success.
-    #[arg(long)]
-    #[serde(default)]
-    pub status: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseRunsOutput {
-    pub org: String,
-    pub since: Option<Timestamp>,
-    pub runs: Vec<ReleaseRun>,
-}
-
-#[orca_tool(
-    id = "ebbc0942-4ca5-7b1a-be1f-dc89ba22cfe5",
-    domain = "gitea",
-    verb = "release.runs",
-    role = "read",
-    description = "Recent release.yml and release-draft.yml runs across an organization."
-)]
-pub async fn gitea_release_runs(
-    args: ReleaseRunsArgs,
-    _ctx: &ToolCtx,
-) -> Result<ReleaseRunsOutput> {
-    let now = Timestamp::now().unix_seconds();
-    let since = parse_since(args.since.as_deref(), now)?;
-    let org = args.org.as_deref().unwrap_or(DEFAULT_ORG);
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    Ok(ReleaseRunsOutput {
-        org: org.to_string(),
-        since: Timestamp::from_unix_seconds(since),
-        runs: list_release_runs(&cfg, org, since, args.status.as_deref(), now).await?,
-    })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum RunnerScope {
-    Instance,
-    Org,
-    Repo,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FleetRunner {
-    pub scope: RunnerScope,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
-    #[serde(flatten)]
-    pub runner: GiteaRunnerView,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum FleetFlagKind {
-    SetupFailures,
-    NoOnlineRunner,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct FleetFlag {
-    pub kind: FleetFlagKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runner: Option<String>,
-    pub labels: Vec<String>,
-    pub count: usize,
-    pub detail: String,
-    pub job_urls: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct RawJobs {
-    #[serde(default)]
-    jobs: Vec<types::ActionWorkflowJob>,
-}
-
-pub fn setup_failure_flags(
-    runners: &[FleetRunner],
-    failed: &[types::ActionWorkflowJob],
-    since: i64,
-) -> Vec<FleetFlag> {
-    let mut by_runner: Vec<(&str, Vec<&types::ActionWorkflowJob>)> = Vec::new();
-    for job in failed.iter().filter(|j| {
-        is_setup_failure(j)
-            && real_time(j.created_at.as_ref()).is_some_and(|t| t.unix_seconds() >= since)
-    }) {
-        let Some(name) = job.runner_name.as_deref().filter(|n| !n.is_empty()) else {
-            continue;
-        };
-        match by_runner.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, jobs)) => jobs.push(job),
-            None => by_runner.push((name, vec![job])),
-        }
-    }
-    by_runner
-        .into_iter()
-        .filter_map(|(name, jobs)| {
-            let r = runners.iter().find(|r| r.runner.name == name && r.runner.online)?;
-            Some(FleetFlag {
-                kind: FleetFlagKind::SetupFailures,
-                runner: Some(name.to_string()),
-                labels: r.runner.labels.clone(),
-                count: jobs.len(),
-                detail: format!(
-                    "online but {} recent job(s) failed before any step ran (task fetch or action setup)",
-                    jobs.len()
-                ),
-                job_urls: jobs.iter().filter_map(|j| j.html_url.clone()).collect(),
-            })
-        })
-        .collect()
-}
-
-pub fn queued_label_flags(
-    runners: &[FleetRunner],
-    queued: &[types::ActionWorkflowJob],
-    every_runner_visible: bool,
-    now: i64,
-) -> Vec<FleetFlag> {
-    let pool: Vec<GiteaRunnerView> = runners.iter().map(|r| r.runner.clone()).collect();
-    let mut flags: Vec<FleetFlag> = Vec::new();
-    for job in queued {
-        let view: CiJob = job_view(job, now);
-        let Some(stuck) = classify_queued(&view, Some(&pool), 0) else {
-            continue;
-        };
-        let unserved = match stuck.kind {
-            StuckKind::MatchingRunnersOffline => true,
-            StuckKind::NoMatchingRunner => every_runner_visible,
-            _ => false,
-        };
-        if !unserved {
-            continue;
-        }
-        let mut labels = view.labels.clone();
-        labels.sort();
-        match flags.iter_mut().find(|f| f.labels == labels) {
-            Some(f) => {
-                f.count += 1;
-                f.job_urls.extend(view.url.clone());
-            }
-            None => flags.push(FleetFlag {
-                kind: FleetFlagKind::NoOnlineRunner,
-                runner: None,
-                detail: String::new(),
-                labels,
-                count: 1,
-                job_urls: view.url.into_iter().collect(),
-            }),
-        }
-    }
-    for f in &mut flags {
-        f.detail = format!(
-            "{} queued job(s) need [{}] and no online runner carries it",
-            f.count,
-            f.labels.join(", ")
-        );
-    }
-    flags
-}
-
-async fn runners_at(cfg: &Config, path: &str) -> Result<Vec<GiteaRunnerView>> {
-    let resp: types::ActionRunnersResponse = get_json(cfg, path).await?;
-    Ok(resp.runners.into_iter().map(runner_view).collect())
-}
-
-fn scoped(scope: RunnerScope, repo: Option<&str>, list: Vec<GiteaRunnerView>) -> Vec<FleetRunner> {
-    list.into_iter()
-        .map(|runner| FleetRunner {
-            scope,
-            repo: repo.map(str::to_string),
-            runner,
-        })
-        .collect()
-}
-
-async fn newest_jobs(
-    cfg: &Config,
-    org: &str,
-    status: &str,
-) -> Result<Vec<types::ActionWorkflowJob>> {
-    let path = format!(
-        "/orgs/{}/actions/jobs?status={status}&sort=id&order=desc&limit={PAGE}&page=1",
-        encode(org)
-    );
-    Ok(get_json::<RawJobs>(cfg, &path).await?.jobs)
-}
-
-pub fn admin_unavailable(e: &anyhow::Error) -> String {
-    let msg = format!("{e:#}");
-    if msg.contains("HTTP 401") || msg.contains("HTTP 403") {
-        "unavailable: token lacks read:admin".to_string()
-    } else {
-        format!("unavailable: {msg}")
-    }
-}
-
-pub async fn runner_fleet(cfg: &Config, org: &str, now: i64) -> Result<RunnerFleetOutput> {
-    let mut notes = Vec::new();
-    let mut runners = scoped(
-        RunnerScope::Org,
-        None,
-        runners_at(cfg, &format!("/orgs/{}/actions/runners", encode(org))).await?,
-    );
-    let instance_runners = match runners_at(cfg, "/admin/actions/runners").await {
-        Ok(list) => {
-            runners.extend(scoped(RunnerScope::Instance, None, list));
-            None
-        }
-        Err(e) => Some(admin_unavailable(&e)),
-    };
-    let repos = org_repos(cfg, org).await?;
-    let per_repo = bounded(repos, |repo| async move {
-        let got = match repo_path(&repo) {
-            Ok(base) => runners_at(cfg, &format!("{base}/actions/runners")).await,
-            Err(e) => Err(e),
-        };
-        (repo, got)
-    })
-    .await;
-    for (repo, got) in per_repo {
-        match got {
-            Ok(list) => runners.extend(scoped(RunnerScope::Repo, Some(&repo), list)),
-            Err(e) => notes.push(format!("{repo} runners: {e:#}")),
-        }
-    }
-    let mut flags = Vec::new();
-    match newest_jobs(cfg, org, "failure").await {
-        Ok(failed) => flags.extend(setup_failure_flags(
-            &runners,
-            &failed,
-            now - SETUP_FAILURE_WINDOW_SECS,
-        )),
-        Err(e) => notes.push(format!("failed jobs unavailable: {e:#}")),
-    }
-    match newest_jobs(cfg, org, "queued").await {
-        Ok(queued) => flags.extend(queued_label_flags(
-            &runners,
-            &queued,
-            instance_runners.is_none(),
-            now,
-        )),
-        Err(e) => notes.push(format!("queued jobs unavailable: {e:#}")),
-    }
-    Ok(RunnerFleetOutput {
-        org: org.to_string(),
-        runners,
-        instance_runners,
-        flags,
-        notes,
-    })
-}
-
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct RunnerFleetArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Organization to scan (default argyle-labs).
-    #[arg(long)]
-    #[serde(default)]
-    pub org: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RunnerFleetOutput {
-    pub org: String,
-    pub runners: Vec<FleetRunner>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_runners: Option<String>,
-    pub flags: Vec<FleetFlag>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
-}
-
-#[orca_tool(
-    id = "560a9b83-d26b-7e39-ba49-cc57fd9812f6",
-    domain = "gitea",
-    verb = "runner.fleet",
-    role = "read",
-    description = "Instance, org and repo runners as Gitea sees them, with unhealthy ones flagged."
-)]
-pub async fn gitea_runner_fleet(
-    args: RunnerFleetArgs,
-    _ctx: &ToolCtx,
-) -> Result<RunnerFleetOutput> {
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    runner_fleet(
-        &cfg,
-        args.org.as_deref().unwrap_or(DEFAULT_ORG),
-        Timestamp::now().unix_seconds(),
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,22 +508,6 @@ mod tests {
 
     fn job(json: &str) -> types::ActionWorkflowJob {
         plugin_toolkit::serde_json::from_str(json).unwrap()
-    }
-
-    fn fleet(name: &str, labels: &[&str], online: bool) -> FleetRunner {
-        FleetRunner {
-            scope: RunnerScope::Org,
-            repo: None,
-            runner: GiteaRunnerView {
-                id: 1,
-                name: name.into(),
-                status: if online { "online" } else { "offline" }.into(),
-                online,
-                busy: false,
-                disabled: false,
-                labels: labels.iter().map(|l| l.to_string()).collect(),
-            },
-        }
     }
 
     #[test]
@@ -1017,17 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn since_accepts_rfc3339_and_spans() {
-        let now = 100_000;
-        assert_eq!(parse_since(None, now).unwrap(), now - 86_400);
-        assert_eq!(parse_since(Some("90m"), now).unwrap(), now - 5_400);
-        assert_eq!(parse_since(Some("2d"), now).unwrap(), now - 172_800);
-        assert_eq!(parse_since(Some("1970-01-01T00:01:00Z"), now).unwrap(), 60);
-        assert!(parse_since(Some("soon"), now).is_err());
-        assert!(parse_since(Some("xh"), now).is_err());
-    }
-
-    #[test]
     fn failing_step_is_the_first_failed_step() {
         let j = job(r#"{"id":1,"name":"build","conclusion":"failure","steps":[
                 {"number":0,"name":"checkout","conclusion":"success"},
@@ -1073,90 +646,6 @@ mod tests {
         );
         assert_eq!(log_tail(log, 20).len(), 4);
         assert_eq!(log_tail("", 20), Vec::<String>::new());
-    }
-
-    #[test]
-    fn online_runner_with_setup_failures_is_flagged() {
-        let runners = vec![
-            fleet("mint", &["macos"], true),
-            fleet("freyr", &["ubuntu-latest"], false),
-        ];
-        let failed = vec![
-            job(
-                r#"{"id":1,"conclusion":"failure","runner_name":"mint","created_at":"2026-10-19T15:00:00Z","html_url":"https://git.test/o/r/actions/runs/1/jobs/1","steps":[]}"#,
-            ),
-            job(
-                r#"{"id":2,"conclusion":"failure","runner_name":"mint","created_at":"2026-10-19T15:00:00Z","steps":[{"name":"build","conclusion":"failure"}]}"#,
-            ),
-            job(
-                r#"{"id":3,"conclusion":"failure","runner_name":"mint","created_at":"2026-10-01T15:00:00Z","steps":[]}"#,
-            ),
-            job(
-                r#"{"id":4,"conclusion":"failure","runner_name":"freyr","created_at":"2026-10-19T15:00:00Z","steps":[]}"#,
-            ),
-        ];
-        let since = ts("2026-10-19T00:00:00Z").unix_seconds();
-        let flags = setup_failure_flags(&runners, &failed, since);
-        assert_eq!(flags.len(), 1, "{flags:?}");
-        assert_eq!(flags[0].kind, FleetFlagKind::SetupFailures);
-        assert_eq!(flags[0].runner.as_deref(), Some("mint"));
-        assert_eq!(flags[0].count, 1);
-        assert_eq!(flags[0].job_urls.len(), 1);
-    }
-
-    #[test]
-    fn queued_labels_without_an_online_runner_are_flagged_once() {
-        let runners = vec![
-            fleet("mint-arm64", &["linux-arm64"], false),
-            fleet("baldur", &["ubuntu-latest"], true),
-        ];
-        let queued = vec![
-            job(
-                r#"{"id":1,"status":"queued","labels":["linux-arm64"],"created_at":"2026-10-19T15:00:00Z","html_url":"https://git.test/o/a/actions/runs/1/jobs/1"}"#,
-            ),
-            job(
-                r#"{"id":2,"status":"queued","labels":["linux-arm64"],"created_at":"2026-10-19T15:00:00Z","html_url":"https://git.test/o/b/actions/runs/2/jobs/2"}"#,
-            ),
-            job(
-                r#"{"id":3,"status":"queued","labels":["ubuntu-latest"],"created_at":"2026-10-19T15:00:00Z"}"#,
-            ),
-            job(
-                r#"{"id":4,"status":"queued","labels":["windows"],"created_at":"2026-10-19T15:00:00Z"}"#,
-            ),
-        ];
-        let flags = queued_label_flags(
-            &runners,
-            &queued,
-            true,
-            ts("2026-10-19T16:00:00Z").unix_seconds(),
-        );
-        assert_eq!(flags.len(), 2, "{flags:?}");
-        assert_eq!(flags[0].labels, vec!["linux-arm64"]);
-        assert_eq!(flags[0].count, 2);
-        assert_eq!(flags[0].job_urls.len(), 2);
-        assert!(
-            flags[0].detail.starts_with("2 queued job(s)"),
-            "{}",
-            flags[0].detail
-        );
-        assert_eq!(flags[1].labels, vec!["windows"]);
-        let partial = queued_label_flags(
-            &runners,
-            &queued,
-            false,
-            ts("2026-10-19T16:00:00Z").unix_seconds(),
-        );
-        assert_eq!(partial.len(), 1, "{partial:?}");
-        assert_eq!(partial[0].labels, vec!["linux-arm64"]);
-    }
-
-    #[test]
-    fn admin_403_reads_as_missing_scope() {
-        assert_eq!(
-            admin_unavailable(&anyhow!("GET /admin/actions/runners: HTTP 403: forbidden")),
-            "unavailable: token lacks read:admin"
-        );
-        assert!(admin_unavailable(&anyhow!("timeout")).starts_with("unavailable: timeout"));
     }
 
     fn with_http(

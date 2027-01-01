@@ -1,9 +1,6 @@
-//! `gitea.actions.artifacts.prune`: delete Actions artifacts older than a
-//! retention window on every repo, then run Gitea's `cleanup_actions` cron
-//! task so the storage is freed now rather than at the next scheduled run.
-//!
-//! Gitea's own `[actions] ARTIFACT_RETENTION_DAYS` lives in app.ini and has no
-//! API; this verb enforces a retention window through the API instead.
+//! Lists and deletes stale Actions artifacts, then runs Gitea's
+//! `cleanup_actions` cron task so the storage is freed now rather than at the
+//! next scheduled run.
 
 use plugin_toolkit::contract::plan::{ExecutionPlan, PlannedChange};
 use plugin_toolkit::prelude::*;
@@ -13,10 +10,7 @@ use std::time::{Duration, Instant};
 use crate::Config;
 use crate::generated::types::ActionArtifact;
 use crate::runner::api::{status_error, verified_client, verified_generated_client};
-use crate::signing::left;
 
-/// Total budget of one call, under orca's 35s plugin-call timeout.
-const PRUNE_SECS: u64 = 25;
 pub(crate) const CLEANUP_TASK: &str = "cleanup_actions";
 pub(crate) const HOUR_SECS: i64 = 3_600;
 const DAY_SECS: i64 = 86_400;
@@ -81,23 +75,8 @@ pub fn stale_artifacts(
         .collect()
 }
 
-#[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
-pub struct ArtifactPruneArgs {
-    /// Registered Gitea endpoint.
-    #[arg(long)]
-    pub endpoint: String,
-    /// Keep artifacts younger than this many days.
-    #[arg(long, default_value_t = 1)]
-    #[serde(default = "default_keep_days")]
-    pub keep_days: u32,
-    /// Return the plan and change nothing. Omitted, applies.
-    #[arg(long)]
-    #[serde(default)]
-    pub dry_run: bool,
-}
-
-fn default_keep_days() -> u32 {
-    1
+pub(crate) fn left(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -389,82 +368,6 @@ pub(crate) async fn run_cron(
     )
 }
 
-#[orca_tool(
-    id = "ed6628a3-c0f6-7083-8a8d-aef59134b10a",
-    domain = "gitea",
-    verb = "actions.artifacts.prune",
-    data_mutation = true,
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Delete Actions artifacts older than `keep_days` on every repo, then start Gitea's `cleanup_actions` task to free their storage."
-)]
-pub async fn gitea_actions_artifacts_prune(
-    args: ArtifactPruneArgs,
-    ctx: &ToolCtx,
-) -> Result<ArtifactPruneOutput> {
-    const TOOL: &str = "gitea.actions.artifacts.prune";
-    // The plan lists every repo and artifact, so a dry run needs admin too.
-    require_admin(TOOL, ctx)?;
-    let deadline = Instant::now() + Duration::from_secs(PRUNE_SECS);
-    let cfg = crate::tools::resolve_config(&args.endpoint).await?;
-    let http = verified_client(&cfg)?;
-    let (repos, complete) = all_repos(|page| repo_page(&http, &cfg, page), deadline).await?;
-    let Listing {
-        stale,
-        unlisted,
-        mut unreached,
-    } = list_stale(
-        &cfg,
-        &repos,
-        Timestamp::now().unix_seconds() - i64::from(args.keep_days) * DAY_SECS,
-        None,
-        deadline,
-    )
-    .await?;
-    if !complete {
-        unreached.push(format!(
-            "repos after the first {} (listing ran out of time)",
-            repos.len()
-        ));
-    }
-    let bytes = stale.iter().map(|a| a.bytes).sum();
-    let changes = delete_changes(&stale);
-    let plan = ExecutionPlan::generic(TOOL, plugin_toolkit::serde_json::to_value(&args)?.into())
-        .detailed(
-            format!(
-                "delete {} artifact(s) ({bytes} bytes) older than {} day(s), then run {CLEANUP_TASK}",
-                stale.len(),
-                args.keep_days
-            ),
-            changes,
-        );
-    let mut out = ArtifactPruneOutput {
-        dry_run: args.dry_run,
-        plan,
-        bytes,
-        deleted: vec![],
-        failed: vec![],
-        unlisted,
-        unreached: vec![],
-        cleanup_started: None,
-        cleanup_error: None,
-    };
-    if args.dry_run {
-        out.unreached = unreached;
-        return Ok(out);
-    }
-    let done = delete_artifacts(&cfg, &stale, deadline).await?;
-    out.deleted = done.deleted;
-    out.failed = done.failed;
-    unreached.splice(0..0, done.unreached);
-    out.unreached = unreached;
-    let (started, error) = run_cron(&cfg, CLEANUP_TASK, deadline).await?;
-    out.cleanup_started = Some(started);
-    out.cleanup_error = error;
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,21 +458,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn prune_requires_admin_and_defaults_to_one_day_and_execute() {
-        assert_eq!(
-            plugin_toolkit::tool_registry::registered_tools()
-                .iter()
-                .find(|t| t.name() == "gitea.actions.artifacts.prune")
-                .map(|t| t.required_role()),
-            Some("admin")
-        );
-        let args: ArtifactPruneArgs =
-            plugin_toolkit::serde_json::from_value(json!({"endpoint": "e"})).unwrap();
-        assert_eq!(args.keep_days, 1);
-        assert!(!args.dry_run);
-    }
-
     #[tokio::test]
     async fn pages_until_total_count() {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -656,21 +544,5 @@ mod tests {
         .unwrap();
         assert_eq!(repos, ["o/a"]);
         assert!(complete);
-    }
-
-    #[tokio::test]
-    async fn dry_run_without_admin_caller_is_refused() {
-        let ctx = plugin_toolkit::tool_manifest::minimal_ctx(
-            plugin_toolkit::contract::config::OrcaEnv::default(),
-        );
-        let err = plugin_toolkit::tool_registry::registered_tools()
-            .iter()
-            .find(|t| t.name() == "gitea.actions.artifacts.prune")
-            .unwrap()
-            .run_json(json!({"endpoint": "e", "dryRun": true}), &ctx)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("permission denied"), "{err}");
     }
 }
